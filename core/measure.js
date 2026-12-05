@@ -382,29 +382,38 @@ NGM.DEF={
   squatDrop:{tier:'C',kind:'min',ok:50,warn:35,unit:'%',sem:5,w:0,group:'motion'},
 };
 const ROM_KEYS={shoulderAbductionL:1,shoulderAbductionR:1,slrAngleL:1,slrAngleR:1,trunkFlex:1,squatDepth:1};
-// opt:{romAdj: 연령에 따른 가동범위 목표 보정(°, 음수)}
+// 작은 각도(정렬 지표)는 측정값에서 오차 폭을 뺀 '확실한 최소값'으로 판정한다(한쪽 95% ≈ 1.64·표준오차).
+// 기준을 '확실히' 넘을 때만 단계가 올라가므로, 실제로는 수평인 사람이 촬영마다 기울었다/아니다를 오가지 않는다.
+NGM.CONF_K=1.64;
+const confTier=d=>(d.tier==='B'||d.tier==='M')&&d.group==='align';
+// opt:{romAdj: 연령에 따른 가동범위 목표 보정(°, 음수), u: 이 측정의 표준오차(주면 정렬 지표에 오차 감안 판정 적용)}
+// 반환: pct(25~100, 연속) · level(ok|warn|bad) · raw(오차를 감안하지 않은 단계) · eff(판정에 쓴 값) · margin(뺀 오차 폭)
 NGM.judge=function(key,value,opt){
   const d=NGM.DEF[key];
   if(!d||typeof value!=='number'||!isFinite(value))return {pct:null,level:'none',tier:d?d.tier:null};
   const adj=(opt&&opt.romAdj&&ROM_KEYS[key])?opt.romAdj:0;
-  let ok=d.ok+adj, warn=d.warn+adj, x=value, pct, level;
+  const u=(opt&&typeof opt.u==='number'&&isFinite(opt.u)&&opt.u>0&&confTier(d))?opt.u:0;
+  const margin=NGM.CONF_K*u;
+  const ok=d.ok+adj, warn=d.warn+adj;
+  const lvMin=x=>x>=ok?'ok':x>=warn?'warn':'bad', lvMax=x=>x<=ok?'ok':x<=warn?'warn':'bad';
+  let x=value, eff, pct, level, raw;
   if(d.kind==='min'){
     const span=Math.max(1e-9,ok-warn);
-    level=x>=ok?'ok':x>=warn?'warn':'bad';
-    pct=x>=ok?100:x>=warn?70+30*(x-warn)/span:Math.max(25,70-30*(warn-x)/span);
+    eff=x+margin; raw=lvMin(x); level=lvMin(eff);
+    pct=eff>=ok?100:eff>=warn?70+30*(eff-warn)/span:Math.max(25,70-30*(warn-eff)/span);
   }else{
-    if(d.kind==='absmax')x=Math.abs(x);
+    if(d.kind==='absmax'){ x=Math.abs(x); eff=Math.max(0,x-margin); } else eff=x-margin;
     const span=Math.max(1e-9,warn-ok);
-    level=x<=ok?'ok':x<=warn?'warn':'bad';
-    pct=x<=ok?100:x<=warn?100-30*(x-ok)/span:Math.max(25,70-30*(x-warn)/span);
+    raw=lvMax(x); level=lvMax(eff);
+    pct=eff<=ok?100:eff<=warn?100-30*(eff-ok)/span:Math.max(25,70-30*(eff-warn)/span);
   }
-  return {pct,level,tier:d.tier,ok,warn};
+  return {pct,level,raw,eff,margin,tier:d.tier,ok,warn};
 };
-// 가중 평균 점수(0~100). map:{키:값}. tiers 를 주면 그 등급만. C·M(미지정)은 w=0 또는 호출부에서 제외.
+// 가중 평균 점수(0~100). map:{키:값}. opt:{group, skip:{키:1}, u:{키:표준오차}, romAdj}. C·M(미지정)은 w=0 또는 호출부에서 제외.
 NGM.score=function(map,opt){
   let sw=0,sp=0; opt=opt||{};
   Object.keys(map).forEach(k=>{ const d=NGM.DEF[k]; if(!d||!d.w)return; if(opt.group&&d.group!==opt.group)return; if(opt.skip&&opt.skip[k])return;
-    const j=NGM.judge(k,map[k],opt); if(j.pct==null)return; sw+=d.w; sp+=j.pct*d.w; });
+    const j=NGM.judge(k,map[k],{romAdj:opt.romAdj,u:opt.u?opt.u[k]:undefined}); if(j.pct==null)return; sw+=d.w; sp+=j.pct*d.w; });
   return sw?Math.round(sp/sw):null;
 };
 // Before→After 변화 판정. 측정 오차(최소검출변화 = 1.96·√(uB²+uA²)) 안이면 '변화 없음'.
@@ -460,7 +469,13 @@ NGM.medianPose=function(sets){
 
 // ───────────────────────── 8. 촬영 조건 게이트 ─────────────────────────
 // 점수 합산이 아니라 '필수 조건 전부 통과'. 실패 사유는 우선순위대로 하나만 안내한다.
-NGM.GATE={visMin:0.6,spanMin:0.42,spanMax:0.74,centerTol:0.16,rollMax:3,pitchMax:12,stillMax:0.004,boneCv:0.10,sideYawMax:0.22};
+// 거리: 서서 하는 전신 검사에서 코~발목이 영상 높이의 40~64% (머리끝~발 약 46~74%).
+//  폰을 세로로 든 일반 카메라 기준 약 2~3m. 더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다.
+//  모델은 사람 영역을 잘라 256×256으로 줄여서 보므로, 화면을 더 크게 채운다고 인식이 정밀해지지 않는다.
+NGM.GATE={visMin:0.6,spanMin:0.40,spanMax:0.64,centerTol:0.16,rollMax:3,pitchMax:12,stillMax:0.004,boneCv:0.10,sideYawMax:0.22};
+// 촬영 가이드 박스(영상 정규화 좌표). 박스 = 몸이 들어갈 수 있는 최대 크기(게이트 상한과 같음),
+// body = 키 170cm 기준 실루엣이 박스 높이에서 차지하는 비율(목표 크기). halfW 는 영상 높이 대비 반폭.
+NGM.GUIDE={top:0.16,bottom:0.90,halfW:0.23,body:0.81};
 const REQ={
   slr_l:[23,24,25,26,27,28], slr_r:[23,24,25,26,27,28],
   trunk_l:[11,23,25], trunk_b:[11,12,23,24],

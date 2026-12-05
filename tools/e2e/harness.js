@@ -31,16 +31,35 @@ function serve() {
 }
 
 // 정지 사진 1장으로 카메라용 영상(Y4M — 이 크로미움 빌드는 MJPEG 가짜 카메라가 검은 화면으로 나온다) 만들기.
-// opt:{w,h, rot(°: 영상 내용을 시계 방향으로 기울임), scale(프레임 대비 인물 크기), frames, shift(프레임마다 가로 이동 px — 움직이는 사람)}
+// opt:{w,h,fps, scale(프레임 높이 대비 사진 높이), rot(°: 영상 내용을 시계 방향으로 기울임 = 폰을 반시계로 기울인 것),
+//      still·move(프레임 수: still 장 동안 가만히 있다가 move 장 동안 옆으로 나갔다 돌아오기를 반복 — 반복 촬영의 '자세 풀기'),
+//      sway(px: 계속 좌우로 움직이는 사람)}
 function makeCamVideo(name, img, opt) {
-  opt = opt || {}; const w = opt.w || 540, h = opt.h || 960, out = path.join(CACHE, name + '.y4m');
+  opt = opt || {}; const w = opt.w || 360, h = opt.h || 640, fps = opt.fps || 10, out = path.join(CACHE, name + '.y4m');
   if (fs.existsSync(out) && !opt.force) return out;
-  const sc = opt.scale || 0.8, rot = (opt.rot || 0) * Math.PI / 180, n = opt.frames || 20;
-  const padX = opt.shift ? `(ow-iw)/2+${opt.shift}*n` : '(ow-iw)/2';
-  const vf = [`scale=${Math.round(w * sc)}:${Math.round(h * sc)}:force_original_aspect_ratio=decrease`, `pad=${w}:${h}:${padX}:(oh-ih)/2:color=0xd9d6d0:eval=frame`,
-    rot ? `rotate=${rot}:fillcolor=0xd9d6d0` : null, 'noise=alls=3:allf=t'].filter(Boolean).join(',');
-  execSync(`ffmpeg -y -loglevel error -loop 1 -i "${img}" -frames:v ${n} -r 25 -vf "${vf}" -pix_fmt yuv420p -f yuv4mpegpipe "${out}"`, { stdio: 'inherit' });
+  const sc = opt.scale || 0.8, rot = (opt.rot || 0) * Math.PI / 180;
+  const still = opt.still || 20, move = opt.move || 0, P = still + move, n = opt.sway ? 40 : P;
+  let x = '(W-w)/2';
+  if (move) x += `+if(gte(mod(n\\,${P})\\,${still})\\,${Math.round(w * 0.22)}*sin((mod(n\\,${P})-${still})/${move}*PI)\\,0)`;
+  if (opt.sway) x += `+${opt.sway}*sin(n/40*2*PI)`;
+  const post = [rot ? `rotate=${rot}:fillcolor=0xd9d6d0` : null, 'noise=alls=3:allf=t', 'format=yuv420p'].filter(Boolean).join(',');
+  const fc = `[0:v]scale=-2:${Math.round(h * sc)}[fg];[1:v][fg]overlay=x='${x}':y='(H-h)/2':eval=frame,${post}`;
+  execSync(`ffmpeg -y -loglevel error -loop 1 -i "${img}" -f lavfi -i "color=c=0xd9d6d0:s=${w}x${h}:r=${fps}" -filter_complex "${fc}" -frames:v ${n} -r ${fps} -f yuv4mpegpipe "${out}"`, { stdio: 'inherit' });
   return out;
+}
+
+// 기울기 센서 모의: deviceorientation 이벤트를 약 30Hz로 흘려 넣는다(인식이 메인 스레드를 잡는 동안에는 더 드물게 도착한다).
+// tilt(°): 화면을 보는 사람 기준 폰의 시계 방향 기울기, pitch(°): 뒤로 젖힘, shake(°): 손떨림 폭(0이면 거치 상태)
+async function startOrientation(page, o) {
+  await page.evaluate(o => {
+    clearInterval(window.__oriTimer); const D = 180 / Math.PI; let k = 0;
+    window.__oriTimer = setInterval(() => { k++;
+      const j = o.shake ? o.shake * Math.sin(k * 1.7) : 0.03 * Math.sin(k * 0.9);
+      const phi = ((o.tilt || 0) + j) / D, psi = ((o.pitch || 0) + j * 0.5) / D, c = Math.cos(psi);
+      const ux = -Math.sin(phi) * c, uy = Math.cos(phi) * c, uz = Math.sin(psi);
+      window.dispatchEvent(new DeviceOrientationEvent('deviceorientation', { alpha: 0, beta: Math.asin(uy) * D, gamma: Math.atan2(-ux, uz) * D }));
+    }, 30);
+  }, o || {});
 }
 
 // opt:{camVideo: 가짜 카메라 영상 경로, tier:'full'|'lite', viewport}
@@ -65,9 +84,11 @@ async function launch(opt) {
     if ((m = u.match(/pose_landmarker_(lite|full|heavy)\/float16\/[^/]+\/pose_landmarker_\w+\.task$/))) return file(path.join(CACHE, `pose_${m[1]}.task`));
     return route.abort();
   });
-  await page.addInitScript(o => { try { localStorage.setItem('ng_onb_v21', '1'); if (o.tier) localStorage.setItem('ng_pose_model', o.tier); localStorage.setItem('ng_voice', '0'); } catch (e) {} }, { tier: opt.tier || 'full' });
+  await page.addInitScript(o => { try { localStorage.setItem('ng_onb_v21', '1'); localStorage.setItem('ng_v3_notice', '1'); if (o.tier) localStorage.setItem('ng_pose_model', o.tier); localStorage.setItem('ng_voice', '0'); } catch (e) {}
+    // 기울기 센서 권한: 사용자가 '허용'을 누른 기기를 모사(o.motion==='denied' 면 거부)
+    try { if (window.DeviceOrientationEvent) DeviceOrientationEvent.requestPermission = () => Promise.resolve(o.motion || 'granted'); } catch (e) {} }, { tier: opt.tier || 'full', motion: opt.motion });
   await page.goto(base + '/motion-beta.html', { waitUntil: 'domcontentloaded' });
   await page.waitForFunction(() => typeof NGM === 'object' && typeof calcM === 'function');
   return { browser, page, base, errors, close: async () => { await browser.close(); srv.close(); } };
 }
-module.exports = { launch, makeCamVideo, ensureAssets, ROOT, CACHE };
+module.exports = { launch, makeCamVideo, startOrientation, ensureAssets, ROOT, CACHE };

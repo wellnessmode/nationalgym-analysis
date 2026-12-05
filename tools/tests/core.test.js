@@ -180,6 +180,35 @@ test('판정·점수: 경계에서 연속, 단조, 3° 근처 1°에 점수가 1
   assert.equal(NGM.score({}), null);
 });
 
+test('오차 감안 판정: 작은 각도는 기준을 "확실히" 넘을 때만 단계가 오른다', () => {
+  const K = NGM.CONF_K;
+  // 1회 촬영(오차 1.8°): 3.5°는 수평 범위, 6.5°부터 경계
+  assert.equal(NGM.judge('shoulderTilt', 3.5, { u: 1.8 }).level, 'ok');
+  assert.equal(NGM.judge('shoulderTilt', 3.5, { u: 1.8 }).raw, 'warn', '오차를 감안하지 않은 단계는 따로 돌려준다');
+  assert.equal(NGM.judge('shoulderTilt', 3 + K * 1.8 + 0.1, { u: 1.8 }).level, 'warn');
+  assert.equal(NGM.judge('shoulderTilt', -(5 + K * 1.8 + 0.1), { u: 1.8 }).level, 'bad');
+  // 반복 촬영으로 오차가 줄면 같은 값도 더 일찍 드러난다
+  assert.equal(NGM.judge('shoulderTilt', 4.5, { u: 0.72 }).level, 'warn');
+  assert.equal(NGM.judge('shoulderTilt', 4.5, { u: 1.8 }).level, 'ok');
+  // 큰 값(가동범위)·동작 지표에는 적용하지 않는다 — 화면에 숫자를 그대로 보여주는 항목과 판정이 어긋나면 안 된다
+  assert.equal(NGM.judge('shoulderAbductionL', 158, { u: 3 }).level, 'warn');
+  assert.equal(NGM.judge('kneeTrack', -12, { u: 4 }).level, 'warn');
+  // 오차를 감안해도 점수는 연속·단조
+  for (const k of ['shoulderTilt', 'spineAngle', 'headOffsetAngle', 'hipTilt']) { let prev = null;
+    for (let i = 0; i <= 400; i++) { const j = NGM.judge(k, i * 0.1, { u: 1.5 });
+      if (prev != null) { assert.ok(j.pct <= prev + 1e-9); assert.ok(prev - j.pct <= 4); } prev = j.pct; } }
+  // 점수: 오차 안의 작은 기울기는 감점하지 않는다
+  assert.equal(NGM.score({ shoulderTilt: 3.6, spineAngle: 0.5 }, { u: { shoulderTilt: 1.8, spineAngle: 1.5 } }), 100);
+  assert.ok(NGM.score({ shoulderTilt: 3.6, spineAngle: 0.5 }) < 100);
+  // 같은 사람(참값 3°)을 오차 1.2°로 3회 반복 촬영할 때 판정이 뒤집히는 비율: 예전 방식(값 그대로) 대비 크게 줄어야 한다
+  let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648; };
+  const gauss = () => { let s = 0; for (let i = 0; i < 12; i++) s += rnd(); return s - 6; };
+  let flipOld = 0, flipNew = 0; const N = 4000, u3 = 1.2 / Math.sqrt(3);
+  for (let i = 0; i < N; i++) { const m = 3 + gauss() * u3; if (NGM.judge('shoulderTilt', m).level !== 'ok') flipOld++; if (NGM.judge('shoulderTilt', m, { u: u3 }).level !== 'ok') flipNew++; }
+  assert.ok(flipOld / N > 0.4, '값 그대로 판정하면 절반 가까이 "기울어짐"');
+  assert.ok(flipNew / N < 0.08, `오차 감안 판정은 드물게만 "기울어짐" (${(flipNew / N * 100).toFixed(1)}%)`);
+});
+
 test('변화 판정: 측정 오차 안이면 "변화 없음"', () => {
   assert.equal(NGM.change('shoulderTilt', 4, 3).verdict, 'same');
   assert.equal(NGM.change('shoulderTilt', -6, 1).verdict, 'better');
