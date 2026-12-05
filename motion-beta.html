@@ -1550,11 +1550,28 @@ NGM.medianPose=function(sets){
 
 // ───────────────────────── 8. 촬영 조건 게이트 ─────────────────────────
 // 점수 합산이 아니라 '필수 조건 전부 통과'. 실패 사유는 우선순위대로 하나만 안내한다.
-// 거리: 서서 하는 전신 검사에서 코~발목이 영상 높이의 40~64% (머리끝~발 약 46~74%).
-//  폰을 세로로 든 일반 카메라 기준 약 2~3m. 더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다.
-//  모델은 사람 영역을 잘라 256×256으로 줄여서 보므로, 화면을 더 크게 채운다고 인식이 정밀해지지 않는다.
-NGM.GATE={visMin:0.6,spanMin:0.40,spanMax:0.64,centerTol:0.16,rollMax:3,pitchMax:12,stillMax:0.004,boneCv:0.10,sideYawMax:0.22};
-// 촬영 가이드 박스(영상 정규화 좌표). 박스 = 몸이 들어갈 수 있는 최대 크기(게이트 상한과 같음),
+// 거리: 몸 크기(뼈 길이로 추정한 키)가 영상 높이의 46~74%. 폰을 세로로 든 일반 카메라 기준 약 2~3m.
+//  더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다. 모델은 사람 영역을 잘라 256×256으로 줄여서 보므로,
+//  화면을 더 크게 채운다고 인식이 정밀해지지 않는다. 누운 검사는 몸이 영상의 긴 변을 따라 눕는다(긴 변의 60~98%).
+NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillMax:0.004,boneCv:0.10,sideYawMax:0.22};
+// 몸 크기 추정: 몸통(어깨 중점→골반 중점)·허벅지·정강이 길이를 키 대비 표준 비율로 나눈 값들 가운데 둘째로 큰 값.
+//  카메라 쪽으로 향한 뼈는 짧게 찍히므로 큰 쪽을 믿되, 하나가 튀는 것은 걸러낸다. 반환: 키 / 영상 높이 (자세·방향과 무관).
+//  '필요 관절의 세로 범위'로 재면 숙인 자세(전굴)나 코·발목을 안 쓰는 검사에서 같은 거리라도 값이 달라진다.
+const PROP={trunk:0.288,thigh:0.245,shank:0.246}; // 인체 분절 길이 비율(Drillis & Contini)
+NGM.bodySize=function(lm,aspect){
+  if(!lm)return null;
+  const asp=aspect||1, g=i=>lm[i]&&(lm[i].visibility||0)>=0.5?lm[i]:null;
+  const len=(a,b)=>a&&b?Math.hypot((a.x-b.x)*asp,a.y-b.y):null;
+  const mid2=(a,b)=>a&&b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2}:(a||b);
+  const est=[], push=(l,p)=>{ if(l!=null&&l>0)est.push(l/p); };
+  push(len(mid2(g(11),g(12)),mid2(g(23),g(24))),PROP.trunk);
+  push(len(g(23),g(25)),PROP.thigh); push(len(g(24),g(26)),PROP.thigh);
+  push(len(g(25),g(27)),PROP.shank); push(len(g(26),g(28)),PROP.shank);
+  if(!est.length)return null;
+  est.sort((x,y)=>y-x);
+  return est.length>=3?est[1]:est[0];
+};
+// 촬영 가이드 박스(영상 정규화 좌표). 박스 높이(0.74) = 몸이 들어갈 수 있는 최대 크기(GATE.sizeMax 와 같음),
 // body = 키 170cm 기준 실루엣이 박스 높이에서 차지하는 비율(목표 크기). halfW 는 영상 높이 대비 반폭.
 NGM.GUIDE={top:0.16,bottom:0.90,halfW:0.23,body:0.81};
 const REQ={
@@ -1583,18 +1600,15 @@ NGM.gate=function(a){
   const low=req.filter(i=>!vis(i));
   if(low.length)add('vis',low.length>=3?'몸 전체가 잘 보이게 서 주세요':'가려진 관절이 있어요 — 팔·다리가 보이게');
   const pts=req.map(i=>lm[i]).filter(p=>p&&(p.visibility||0)>=0.5);
-  let span=null,cx=null;
-  if(pts.length>=3){
-    const ys=pts.map(p=>p.y), xs=pts.map(p=>p.x);
-    const sy=Math.max(...ys)-Math.min(...ys), sx=(Math.max(...xs)-Math.min(...xs));
-    span=view==='supine'?Math.max(sy,sx):sy; cx=(Math.max(...xs)+Math.min(...xs))/2;
-    // 머리·발끝이 빠진 관절 세트는 그만큼 짧으므로 하한을 낮춘다
-    const full=req.indexOf(0)>=0&&(req.indexOf(27)>=0||req.indexOf(28)>=0);
-    const k=full?1:(req.indexOf(27)>=0||req.indexOf(28)>=0?0.85:0.5);
-    if(span<G.spanMin*k)add('near','조금 더 가까이 와 주세요');
-    else if(span>G.spanMax*(full?1:1.02))add('far','조금 더 뒤로 가 주세요');
-    if(view!=='supine'&&Math.abs(cx-0.5)>G.centerTol)add('center',cx<0.5?'화면 가운데로 — 오른쪽으로 조금':'화면 가운데로 — 왼쪽으로 조금');
-  }
+  let cx=null; if(pts.length>=3){ const xs=pts.map(p=>p.x); cx=(Math.max(...xs)+Math.min(...xs))/2; }
+  // 누운 검사는 몸이 영상의 '긴 변'을 따라 눕는다 → 긴 변 대비 크기로 본다.
+  // (화면이 가로로 돌아간 기기든, 세로로 잠근 채 폰만 눕힌 기기든 같은 거리면 같은 값이 되게)
+  const size0=NGM.bodySize(lm,asp);
+  const size=size0==null?null:(view==='supine'?size0/Math.max(1,asp):size0);
+  if(size!=null){ const sup=view==='supine';
+    if(size<(sup?G.supMin:G.sizeMin))add('near','조금 더 가까이 와 주세요');
+    else if(size>(sup?G.supMax:G.sizeMax))add('far','조금 더 뒤로 가 주세요'); }
+  if(cx!=null&&view!=='supine'&&Math.abs(cx-0.5)>G.centerTol)add('center',cx<0.5?'화면 가운데로 — 오른쪽으로 조금':'화면 가운데로 — 왼쪽으로 조금');
   if(a.level&&view!=='supine'){
     if(Math.abs(a.level.roll)>G.rollMax)add('roll',a.level.tilt>0?'폰이 오른쪽으로 기울었어요 — 수평으로':'폰이 왼쪽으로 기울었어요 — 수평으로');
     else if(Math.abs(a.level.pitch)>G.pitchMax)add('pitch',a.level.pitch>0?'폰이 뒤로 젖혀졌어요 — 똑바로 세워 주세요':'폰이 앞으로 숙여졌어요 — 똑바로 세워 주세요');
@@ -1604,18 +1618,21 @@ NGM.gate=function(a){
     const torso=Math.hypot(sh.x-hp.x,sh.y-hp.y);
     if(torso>0&&tid==='lat'&&Math.abs(lm[11].x-lm[12].x)*asp/torso>G.sideYawMax)add('yaw','몸을 완전히 옆으로 돌려 서 주세요');
   }
-  // 정지: 최근 프레임 사이 핵심 관절 평균 이동량
+  // 정지·인식 안정: 이 검사가 실제로 쓰는(보이는) 관절만 본다. 측면에서 가려진 쪽 관절은 모델의 추정값이라
+  // 가만히 서 있어도 흔들리고, 겹쳐 보이는 좌우 어깨·골반 사이 거리는 0에 가까워 변동률이 터진다.
   const hist=a.hist||[];
+  const CORE0=[11,12,23,24,25,26,27,28].filter(i=>req.indexOf(i)>=0), CORE=CORE0.length>=3?CORE0:[11,12,23,24,25,26,27,28];
   let still=false;
-  if(hist.length>=6){ const CORE=[11,12,23,24,25,26,27,28]; let mv=0,c=0;
+  if(hist.length>=6){ let mv=0,c=0;
     for(let f=1;f<hist.length;f++)CORE.forEach(i=>{ const p=hist[f-1][i],q2=hist[f][i]; if(p&&q2&&(p.visibility||0)>.5&&(q2.visibility||0)>.5){ mv+=Math.hypot((p.x-q2.x)*asp,p.y-q2.y); c++; } });
     still=c>0&&(mv/c)<G.stillMax; }
   if(!still)add('still','그대로 잠시 멈춰 주세요');
-  if(hist.length>=6){ const B=[[11,12],[23,24],[23,25],[24,26]]; let cs=0,cn=0;
+  if(hist.length>=6){ const B=[[11,12],[23,24],[11,23],[12,24],[23,25],[24,26],[25,27],[26,28]].filter(([p,q2])=>CORE.indexOf(p)>=0&&CORE.indexOf(q2)>=0); let cs=0,cn=0;
     B.forEach(([p,q2])=>{ const ls=hist.slice(-6).map(f=>{ const A=f[p],Bq=f[q2]; return A&&Bq&&(A.visibility||0)>=.5&&(Bq.visibility||0)>=.5?Math.hypot((A.x-Bq.x)*asp,A.y-Bq.y):null; }).filter(x=>x!=null);
-      if(ls.length>=4){ const m=mean(ls), s=sd(ls)||0; if(m>0){ cs+=s/m; cn++; } } });
+      if(ls.length>=4){ const m=mean(ls), sdv=sd(ls)||0; if(m>=0.04){ cs+=sdv/m; cn++; } } }); // 화면에서 너무 짧은 뼈는 제외(변동률이 의미 없다)
     if(cn&&cs/cn>G.boneCv)add('unstable','인식이 불안정해요 — 배경과 조명을 확인해 주세요'); }
-  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),span,cx};
+  // size = 몸 크기(키/영상 높이, 누운 검사는 키/영상 긴 변). span 은 예전 이름(같은 값) — 저장된 촬영 조건·After 거리 비교가 쓴다.
+  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx};
 };
 
 root.NGM=NGM;
@@ -2421,7 +2438,9 @@ function shotUncert(tid,slot,key){
   const vs=fromMotion?null:repVals(s,key);
   let u;
   if(fromMotion)u=d.sem;
-  else if(vs)u=Math.max(d.sem*0.6,1.25*(NGM.util.sd(vs)||0)/Math.sqrt(vs.length)); // 중앙값의 표준오차 ≈ 1.25·표준편차/√n (하한: 기본값의 0.6배)
+  else if(vs){ // 중앙값의 표준오차 ≈ 1.25·표준편차/√n. 하한은 기본값의 0.6배 — 단, 반복 사이에 자세를 풀지 않았다면 같은 자세를 거듭 찍은 것이라 줄여 주지 않는다
+    const noReset=!!(meta.reps&&meta.reps.some(r=>r&&r.noReset));
+    u=Math.max(d.sem*(noReset?1:0.6),1.25*(NGM.util.sd(vs)||0)/Math.sqrt(vs.length)); }
   else u=(d.tier==='B'||d.tier==='M')?d.sem*1.5:d.sem;                               // 한 번 찍은 작은 각도는 넓게
   if(ROLL_SENSITIVE[key]&&NGM.viewOf(tid)!=='supine'){
     if(typeof meta.roll!=='number')u=Math.hypot(u,ROLL_SD_UNKNOWN);
@@ -2450,6 +2469,7 @@ function shotGrade(tid,slot){
   if(m.fallback)return G('B','예비 인식 엔진 사용 — 거리·정지 같은 촬영 조건을 자동 확인하지 못했어요');
   if(m.mounted!==true)return G('B','거치 여부를 확인하지 못했어요');
   if(STATIC_REPS[tid]&&(m.nRep||1)<2)return G('B','1회 촬영 — 반복 촬영하면 정밀 측정이 됩니다');
+  if(m.reps&&m.reps.some(r=>r&&r.noReset))return G('B','반복 촬영 사이에 자세를 풀지 않았어요 — 풀었다 다시 서면 정밀 측정이 됩니다');
   return G('A','');
 }
 // 촬영 조건 한 줄 요약(검사 카드·표 아래 표시)
@@ -2499,25 +2519,8 @@ function aggregateRelevant(slot){
 // ═══════════════════════════════════════════
 // 판정·점수 (측정 코어 위임)
 // ═══════════════════════════════════════════
-// 구간 경계에서 점수가 연속이고 완만하다(예전: 3.0°=100점 → 4.5°=0점). 연령에 따른 가동범위 목표 보정 포함.
-// u(이 측정의 오차)를 주면 작은 각도 지표는 '기준을 확실히 넘을 때만' 단계가 오른다.
-function severity(key,value,u){
-  const j=NGM.judge(key,value,{romAdj:_ageRomAdj(),u});
-  return {pct:j.pct,level:j.level,raw:j.raw,margin:j.margin};
-}
-// 한 장(한 검사)의 지표 판정
-function shotJudge(tid,slot,key,value){
-  const j=NGM.judge(key,value,{romAdj:_ageRomAdj(),u:shotUncert(tid,slot,key)});
-  if(j.level==='bad'&&shotConsistent(tid,slot,key)===false)j.level='warn'; // 반복 촬영에서 방향이 엇갈리면 '뚜렷'으로 올리지 않는다
-  return j;
-}
-// 집계된 지표 판정
-function judgeAgg(agg,key){
-  const inf=agg._info&&agg._info[key];
-  const j=NGM.judge(key,agg[key],{romAdj:_ageRomAdj(),u:inf?inf.u:undefined});
-  if(j.level==='bad'&&inf&&inf.consistent===false)j.level='warn';
-  return j;
-}
+// 지표 판정은 표시 계층의 mShow / shotShow / aggShow 가 한다(측정 코어 NGM.judge + 이 측정의 오차 + 반복 촬영 방향 일치).
+// 점수는 구간 경계에서 연속이고 완만하다(예전: 3.0°=100점 → 4.5°=0점). 연령에 따른 가동범위 목표 보정 포함.
 function compositeScore(map,opt){
   const info=(map&&map._info)||(opt&&opt.info)||null, u={};
   if(info)Object.keys(info).forEach(k=>{ if(info[k]&&typeof info[k].u==='number')u[k]=info[k].u; });
@@ -4349,7 +4352,6 @@ function _trackWorst(tid,lm){
     if(img){ _recWorst={sev,img,t:now-_recStartTs,label}; _recWorstGrabTs=now; }
   }
 }
-function _vecAngle(ax,ay,bx,by){ const dot=ax*bx+ay*by,mag=Math.hypot(ax,ay)*Math.hypot(bx,by); if(!mag)return 180; return Math.acos(Math.max(-1,Math.min(1,dot/mag)))*180/Math.PI; }
 let _camAspect=1; // 현재 카메라 프레임 가로/세로 비 — 라이브 루프가 매 프레임 갱신. 모든 각도 계산의 종횡비 보정에 쓴다.
 // 검사별 '동작 진행 정도' 스칼라 — 클수록 정점. 측정 코어와 같은 정의(반복 카운트와 분석이 어긋나지 않게).
 function _peakScore(tid,lm){ const v=NGM.progress(tid,lm,_camAspect||1,0); return (v==null||!isFinite(v))?null:v; }
@@ -5470,21 +5472,23 @@ async function autoFillChecklist(tid, slot, lm, W, H){
 // ═══════════════════════════════════════════
 // 목적: 트레이너/고객이 사진 아래에서 "어디가 어떻게 틀어졌는지" 한눈에 볼 수 있게
 // 서술형으로 요약. 체크리스트와는 별개.
-// 각 테스트의 간단한 "포커스" 설명 — AI 프롬프트에 명시해 다른 부위 언급 금지
+// 검사별 서술 범위 — 텍스트 전용 AI(자세 분석·개선 분석)에 준다. 이 요청들에는 사진이 가지 않으므로,
+// 측정 결과와 체크리스트에 실제로 있는 항목만 말하게 한다(예전 문구는 측정하지 않는 골반 높이·무릎 정렬·척추 만곡까지
+// "분석하라"고 해서, 근거 없이 지어낸 소견이 나올 수 있었다).
 const TEST_FOCUS = {
-  ant:  '전면 정적 자세 — 오직 어깨 좌우 높이, 골반 좌우 높이, 두부 전방/측방 이동, 무릎 정렬만 분석',
-  post: '후면 정적 자세 — 오직 견갑골 높이, 척추 측만 의심 소견, 골반 좌우 높이, 종골 정렬만 분석',
-  lat:  '측면 정적 자세 — 오직 두부 전방 이동(FHP/CVA), 흉추 후만, 요추 전만/전방경사, 무릎 굴곡/과신전만 분석',
-  sh_flex_l:'좌측 Shoulder Flexion 동작 — 오직 좌측 어깨 거상 시 견갑 움직임, 상부승모근 보상, Lat 단축만 분석',
-  sh_flex_r:'우측 Shoulder Flexion 동작 — 오직 우측 어깨 거상 시 견갑 움직임, 상부승모근 보상, Lat 단축만 분석',
-  trunk_b:'Trunk Flexion 후면 — 오직 전굴 시 척추 측만 의심 소견, 좌우 척추기립근 비대칭, 체간 측방 이동만 분석. 정적 자세의 어깨 높이나 골반 기울기는 절대 언급 금지.',
-  trunk_l:'Trunk Flexion 측면 — 오직 전굴 ROM(가동범위), 흉추/요추 분리, Hip Hinge 패턴만 분석',
-  ohs_b:'Overhead Squat 후면 — 오직 발목 내번, 무릎 내측 collapse(valgus), 골반 rotation만 분석',
-  ohs_l:'Overhead Squat 측면 — 오직 상체 전경각, 팔 전방이동, 발목 배측굴곡 제한만 분석',
-  sku:'좌측 Standing Knee Up — 오직 좌측 무릎 거상 시 우측 골반 drop(Trendelenburg sign)과 좌측 지지측 hip 안정성만 분석. 우측 언급 금지.',
-  sku_r:'우측 Standing Knee Up — 오직 우측 무릎 거상 시 좌측 골반 drop(Trendelenburg sign)과 우측 지지측 hip 안정성만 분석. 좌측 언급 금지.',
-  slr_l:'좌측 S.L.R. 테스트 — 오직 좌측 햄스트링 단축 여부(다리 올림 각도 기준)와 골반 posterior tilt 보상 여부만 분석. 어깨·목·흉추 언급 절대 금지.',
-  slr_r:'우측 S.L.R. 테스트 — 오직 우측 햄스트링 단축 여부(다리 올림 각도 기준)와 골반 posterior tilt 보상 여부만 분석. 어깨·목·흉추 언급 절대 금지.',
+  ant:  '전면 정적 자세 — 측정 결과(어깨 좌우 높이·몸통 좌우 기울기, 있으면 골반 좌우 높이)와 체크리스트에 기록된 항목만 서술',
+  post: '후면 정적 자세 — 측정 결과(어깨 좌우 높이·몸통 좌우 기울기, 있으면 골반 좌우 높이)와 체크리스트(견갑골·척추·종골)에 기록된 항목만 서술',
+  lat:  '측면 정적 자세 — 측정 결과(머리 위치)와 체크리스트(경추·흉추·요추·무릎)에 기록된 항목만 서술',
+  sh_flex_l:'좌측 팔 옆으로 들기 — 측정 결과(왼팔 가동범위)와 체크리스트(견갑 움직임·상부승모근 보상·광배근)에 기록된 항목만 서술. 오른쪽 언급 금지',
+  sh_flex_r:'우측 팔 옆으로 들기 — 측정 결과(오른팔 가동범위)와 체크리스트(견갑 움직임·상부승모근 보상·광배근)에 기록된 항목만 서술. 왼쪽 언급 금지',
+  trunk_b:'전굴 후면 — 수치 지표 없음. 체크리스트(등 좌우 높낮이·근육 두께 차이·몸통 쏠림)에 기록된 항목만 서술. 선 자세의 어깨 높이·골반 기울기는 언급 금지',
+  trunk_l:'전굴 측면 — 측정 결과(앞으로 숙이기 각도)와 체크리스트(흉·요추 분리, 힙힌지)에 기록된 항목만 서술',
+  ohs_b:'오버헤드 스쿼트 후면 — 측정 결과(무릎 정렬)와 체크리스트(발목·무릎·골반)에 기록된 항목만 서술',
+  ohs_l:'오버헤드 스쿼트 측면 — 측정 결과(스쿼트 깊이·상체 기울기·팔 유지)와 체크리스트에 기록된 항목만 서술',
+  sku:'좌측 Standing Knee Up(왼쪽 무릎 들기) — 수치 판정 없음. 체크리스트에 기록된 항목과 동작 관찰 참고값만, 참고값은 단정하지 말 것. 반대쪽 검사 내용 언급 금지',
+  sku_r:'우측 Standing Knee Up(오른쪽 무릎 들기) — 수치 판정 없음. 체크리스트에 기록된 항목과 동작 관찰 참고값만, 참고값은 단정하지 말 것. 반대쪽 검사 내용 언급 금지',
+  slr_l:'좌측 다리 올리기 — 측정 결과(왼다리 올리기 각도)와 체크리스트(햄스트링·골반 보상)에 기록된 항목만 서술. 어깨·목·흉추 언급 금지',
+  slr_r:'우측 다리 올리기 — 측정 결과(오른다리 올리기 각도)와 체크리스트(햄스트링·골반 보상)에 기록된 항목만 서술. 어깨·목·흉추 언급 금지',
 };
 
 // v1.8: 체크리스트 AI 가이드 — 수동 실행, slot 명시 지원
@@ -5799,7 +5803,6 @@ function poseModelURL(tier){ return POSE_MODEL_BASE+tier+'/float16/'+POSE_MODEL_
 let POSE_DELEGATE=''; // 실제로 잡힌 연산 장치(GPU/CPU) — 촬영 메타에 기록
 // 무엇으로 쟀는지: 엔진 종류·모델 등급·버전·연산 장치. Before/After가 다른 엔진이면 비교에 경고.
 function engInfo(){ return poseEngKind==='tasks'?{k:'tasks',t:POSE_TIER,m:POSE_MODEL_VER,d:POSE_DELEGATE,v:TASKS_VER}:{k:poseEngKind||'none'}; }
-function engLabel(e){ if(!e||!e.k)return ''; return e.k==='tasks'?`${e.t}@${e.m}${e.d?'/'+e.d:''}`:(e.k==='solutions'?'legacy':e.k); }
 let POSE_TIER=pickPoseModelTier();
 let _poseInitPromise=null;
 function ensurePoseEngine(){ if(!_poseInitPromise)_poseInitPromise=initPoseEngine(); return _poseInitPromise; }
@@ -5844,21 +5847,6 @@ async function initPoseEngine(){
 // 정규화 랜드마크 배열 복사 (드래그 in-place 수정 안전 + visibility/presence 정규화)
 function _normLM(arr){ return arr.map(p=>({x:p.x,y:p.y,z:p.z||0,visibility:(typeof p.visibility==='number'?p.visibility:(typeof p.presence==='number'?p.presence:1))})); }
 // Tasks MPMask → grayscale canvas (applySegMask의 'R채널=person' 가정에 맞춤)
-function _mpMaskToCanvas(mp){
-  const w=mp.width,h=mp.height; let arr;
-  try{ arr=mp.getAsFloat32Array(); }catch(e){ return null; }
-  const c=document.createElement('canvas');c.width=w;c.height=h;
-  const ctx=c.getContext('2d');const id=ctx.createImageData(w,h);
-  for(let i=0;i<w*h;i++){ const v=arr[i]<=1?Math.round(arr[i]*255):arr[i]; id.data[i*4]=v;id.data[i*4+1]=v;id.data[i*4+2]=v;id.data[i*4+3]=255; }
-  ctx.putImageData(id,0,0);return c;
-}
-function _tasksResult(r){
-  if(!r||!r.landmarks||!r.landmarks[0]) return {landmarks:null,segMask:null};
-  let segMask=null;
-  const mp=r.segmentationMasks&&r.segmentationMasks[0];
-  if(mp){ try{segMask=_mpMaskToCanvas(mp)}catch(e){} try{mp.close&&mp.close()}catch(e){} }
-  return {landmarks:_normLM(r.landmarks[0]), segMask};
-}
 // 정지 이미지 감지 — Tasks(동기 detect) 우선, Solutions 폴백(직렬 큐+타임아웃)
 function runPose(imgEl){
   if(poseEngKind==='tasks'&&poseLMVideo){
@@ -5914,17 +5902,6 @@ function unrotateLandmarks(lm,deg){
     else if(deg===180){x=1-p.x;y=1-p.y}
     return Object.assign({},p,{x,y});
   });
-}
-function unrotateMask(mask,deg,W,H){
-  if(!mask)return null;
-  if(deg===0)return mask;
-  const c=document.createElement('canvas');c.width=W;c.height=H;
-  const x=c.getContext('2d');
-  if(deg===90){x.translate(0,H);x.rotate(-Math.PI/2)}
-  else if(deg===270){x.translate(W,0);x.rotate(Math.PI/2)}
-  else if(deg===180){x.translate(W,H);x.rotate(Math.PI)}
-  x.drawImage(mask,0,0);
-  return c;
 }
 // ═══ v3.0: 정지 사진 인식 — 추적 초기화 + 변형본 다중 인식 ═══
 // 엔진은 메모리 때문에 VIDEO 모드 인스턴스 하나만 쓴다. VIDEO 모드는 직전 프레임의 위치·평활 상태를
@@ -7244,21 +7221,6 @@ function getChkSummary(tid){
   }).join('\n');
 }
 
-const TEST_CONTEXT = {
-  ant:'정적 자세 전면 관찰. 평가 항목: 어깨 좌우 높이(elevation), 골반 고저(pelvic obliquity), 무릎 정렬(valgus/varus), 두부 전방 이동(FHP). 분석은 반드시 이 항목들에 한정할 것.',
-  post:'정적 자세 후면 관찰. 평가 항목: 척추측만(scoliosis), 견갑골 비대칭, 골반 고저, 종골 각도. 분석은 반드시 이 항목들에 한정할 것.',
-  lat:'정적 자세 측면 관찰. 평가 항목: 경추 전만(cervical lordosis), 흉추 후만(thoracic kyphosis), 요추 전만/전방 골반경사(lumbar lordosis/anterior pelvic tilt), 무릎 굴곡/과신전. 분석은 반드시 이 항목들에 한정할 것.',
-  sh_flex_l:'좌측 Shoulder Flexion & Lateral test. 평가 항목: Serratus Anterior 활성화, Upper Trapezius 보상 패턴, Lat 단축, Biceps 과활성. 분석은 반드시 좌측 어깨 동작 패턴에 한정할 것.',
-  sh_flex_r:'우측 Shoulder Flexion & Lateral test. 평가 항목: Serratus Anterior 활성화, Upper Trapezius 보상 패턴, Lat 단축, Biceps 과활성. 분석은 반드시 우측 어깨 동작 패턴에 한정할 것.',
-  trunk_b:'Trunk Flexion 후면 관찰. 평가 항목: 전굴 시 척추측만(scoliosis in motion), 좌우 muscle tone 비대칭, 체간 측방 이동. 분석은 반드시 이 항목들에 한정할 것.',
-  trunk_l:'Trunk Flexion 측면 관찰. 평가 항목: 전굴 ROM(flexion range of motion), 흉/요추 분리 패턴, Hip hinge 사용 여부. 분석은 반드시 이 항목들에 한정할 것.',
-  ohs_b:'Overhead Squat 후면 관찰. 평가 항목: 발목 내번(ankle inversion), 무릎 내측 collapse(knee valgus), 골반 rotation. 분석은 반드시 이 항목들에 한정할 것.',
-  ohs_l:'Overhead Squat 측면 관찰. 평가 항목: 상체 전경각(trunk forward lean), 팔 앞쏠림, 발목 배측굴곡 제한. 분석은 반드시 이 항목들에 한정할 것.',
-  sku:'Standing Knee Up. 평가 항목: Glutes 약화, Hip flexor 단축, 발목 불안정, 반대측 골반 drop(Trendelenburg sign). 분석은 반드시 이 항목들에 한정할 것.',
-  slr_l:'Left S.L.R. Test (측면). 평가 항목: 왼쪽 Hamstring 단축 여부(각도 기준), 골반 보상 움직임(posterior pelvic tilt). 분석은 반드시 좌측 SLR에 한정할 것.',
-  slr_r:'Right S.L.R. Test (측면). 평가 항목: 오른쪽 Hamstring 단축 여부(각도 기준), 골반 보상 움직임(posterior pelvic tilt). 분석은 반드시 우측 SLR에 한정할 것.',
-};
-
 // 트레이너 전용 컨텐츠 저장소 (세일즈 후 트레이너에게만 전송되는 상세 내용)
 const TRAINER_ONLY = {
   clinical: {}, // tid → {improved, maintain, prescription, message}
@@ -7843,7 +7805,8 @@ const AI_METRIC_RULES=`[측정값 사용 규칙]
 - 위 "판정"은 측정 오차까지 감안한 앱의 최종 판정입니다. 그대로 따르고 다시 해석하지 마세요.
 - 판정이 "정상"인 항목을 문제로 서술하지 말고, 목록에 없는 수치·각도를 만들어 내지 마세요.
 - "변화 없음"으로 표시된 항목을 개선이나 악화로 서술하지 마세요.
-- "참고값" 항목은 단정하지 말고 관찰 수준으로만 언급하세요.`;
+- "참고값" 항목은 단정하지 말고 관찰 수준으로만 언급하세요.
+- 이 요청에는 사진이 첨부되지 않습니다. 측정 결과와 체크리스트에 없는 부위·증상을 추측해서 쓰지 마세요.`;
 
 // ═══════════════════════════════════════════
 // AI REPORT
@@ -7894,7 +7857,7 @@ ${AI_METRIC_RULES}
 (3문장, 어떤 부분이 좋고 어떤 부분이 개선 필요한지 일반인 언어로)
 
 ## 주요 체형 특징
-(2~3개, 짧은 문장. 의학 용어는 괄호로 쉬운 설명 병기)
+(측정 결과와 체크리스트에 실제로 있는 것만 1~3개, 짧은 문장. 의학 용어는 괄호로 쉬운 설명 병기. 판정이 모두 "정상"이면 그렇게 쓸 것)
 
 ## 권장 운동 방향
 (큰 방향만 제시. 구체 세트/반복 수는 트레이너 섹션에 기록)
@@ -7903,13 +7866,13 @@ ${AI_METRIC_RULES}
 
 [섹션 2: 트레이너 전용 — 임상 용어, 상세 처방, 후속 관리]
 ## 핵심 근기능 불균형 패턴
-(5~7가지, 각 항목에 관련 근육명·임상 의미·NASM/Kendall 기반 설명)
+(판정이 "주의"·"관리 필요"인 측정 항목과 체크리스트 소견에서 실제로 나온 것만, 최대 5가지. 각 항목에 관련 근육명과 근거가 된 측정·체크 항목을 적을 것. 해당 항목이 없으면 "뚜렷한 불균형 소견 없음"이라고 쓸 것)
 
 ## 우선순위별 운동 추천
 (Priority 1~3 단계로, 각 단계에 구체 운동명·세트×반복·주의사항)
 
 ## 재검사 권고 시점 및 목표 수치
-(구체 기간, 목표 각도/% 수치)
+(구체 기간. 목표 수치는 위 측정 결과에 있는 숫자 항목의 "목표" 값만 사용)
 
 ## 트레이너 메모용 한마디
 (다음 세션 시 어떤 부분을 집중 코칭할지 1문장)
@@ -9230,17 +9193,21 @@ async function buildPDFCanvas(){
   // Build a hidden render div — 커버 페이지 + 본문 구조로 업그레이드
   const container=document.createElement('div');
   container.style.cssText='position:fixed;left:-9999px;top:0;width:800px;background:#fff;font-family:-apple-system,"Apple SD Gothic Neo",sans-serif;z-index:-1';
-  const name=document.getElementById('cName')?.value||'회원';
-  const trainer=document.getElementById('cTrainer')?.value||'';
-  const ts=document.getElementById('tsDispFull')?.textContent||'';
-  const height=document.getElementById('cHeight')?.value||'';
+  const name=_esc(document.getElementById('cName')?.value||'회원');
+  const trainer=_esc(document.getElementById('cTrainer')?.value||'');
+  const ts=_esc(document.getElementById('tsDispFull')?.textContent||'');
+  const height=_esc(document.getElementById('cHeight')?.value||'');
   const nowStr=new Date().toLocaleDateString('ko-KR',{year:'numeric',month:'long',day:'numeric'});
   // ─ 커버 페이지 ─
-  // 종합 점수 계산 (커버에 표시)
-  const aggB=aggregateRelevant('B'); // v1.18: 관련 지표만
-  const cvrScore=compositeScore(aggB);
+  // 종합 점수(커버에 표시) — 결과 화면의 점수 영역과 같은 숫자를 쓴다:
+  // After가 있으면 양쪽에 모두 있는 항목끼리 비교한 점수, 변화 문구도 화면과 같은 것(측정 오차를 넘은 변화만).
+  const ps=pairedScores(), aggB=ps.aggB;
+  const cvrPaired=ps.n>0&&ps.pairA!==null;
+  const cvrScore=cvrPaired?ps.pairB:ps.scoreB, cvrScoreA=cvrPaired?ps.pairA:null;
   const cvrScoreCol=scoreColor(cvrScore);
   const cvrScoreLbl=scoreLabel(cvrScore);
+  const cvrDelta=scoreDeltaText(ps);
+  const cvrCol=(lbl,sc)=>`<div><div style="font-size:12px;color:#9ca3af;letter-spacing:.1em;font-weight:700">${lbl}</div><div style="font-size:84px;font-weight:900;color:${scoreColor(sc)};line-height:1;margin-top:4px;font-variant-numeric:tabular-nums">${sc}</div><div style="display:inline-block;padding:5px 16px;border-radius:30px;background:${scoreColor(sc)};color:#fff;font-weight:700;font-size:13px;margin-top:8px">${scoreLabel(sc)}</div></div>`;
   let inner=`<!-- 커버 페이지 -->
   <div style="padding:60px 40px;height:1000px;background:linear-gradient(135deg,#0a0a0a 0%,#1f2937 100%);color:#fff;position:relative;page-break-after:always">
     <div style="font-size:14px;color:#a9cdf3;letter-spacing:.12em;font-weight:700">NATIONAL GYM</div>
@@ -9257,8 +9224,10 @@ async function buildPDFCanvas(){
     </div>
     ${cvrScore!==null?`<div style="margin-top:36px;padding:30px;background:rgba(255,255,255,.04);border-radius:16px;text-align:center">
       <div style="font-size:11px;color:#a9cdf3;letter-spacing:.1em;text-transform:uppercase">종합 자세 점수</div>
-      <div style="font-size:110px;font-weight:900;color:${cvrScoreCol};line-height:1;margin-top:6px;font-variant-numeric:tabular-nums">${cvrScore}</div>
-      <div style="display:inline-block;padding:6px 18px;border-radius:30px;background:${cvrScoreCol};color:#fff;font-weight:700;font-size:14px;margin-top:8px">${cvrScoreLbl}</div>
+      ${cvrScoreA!==null?`<div style="display:flex;justify-content:center;gap:70px;margin-top:12px">${cvrCol('BEFORE',cvrScore)}${cvrCol('AFTER',cvrScoreA)}</div>`
+        :`<div style="font-size:110px;font-weight:900;color:${cvrScoreCol};line-height:1;margin-top:6px;font-variant-numeric:tabular-nums">${cvrScore}</div>
+      <div style="display:inline-block;padding:6px 18px;border-radius:30px;background:${cvrScoreCol};color:#fff;font-weight:700;font-size:14px;margin-top:8px">${cvrScoreLbl}</div>`}
+      ${cvrDelta?`<div style="font-size:14px;font-weight:700;margin-top:16px;color:${cvrDelta.cls==='up'?'#60a5fa':cvrDelta.cls==='down'?'#f87171':'#cbd5e1'}">${cvrDelta.txt}</div>`:''}
     </div>`:''}
     <div style="position:absolute;bottom:40px;left:40px;right:40px;padding-top:20px;border-top:1px solid rgba(255,255,255,.15);font-size:11px;color:#6b7280;display:flex;justify-content:space-between">
       <span>NationalGym Body Scan</span>
@@ -9324,7 +9293,7 @@ async function buildPDFCanvas(){
   });
   // Trainer comment
   const tc=document.getElementById('trainerComment')?.value;
-  if(tc){inner+=`<div style="background:#e7f0fb;border-radius:8px;padding:14px;margin-top:8px"><div style="font-size:13px;font-weight:700;color:#084a9e;margin-bottom:6px">트레이너 코멘트</div><div style="font-size:13px;color:#222;line-height:1.6">${tc}</div></div>`}
+  if(tc){inner+=`<div style="background:#e7f0fb;border-radius:8px;padding:14px;margin-top:8px"><div style="font-size:13px;font-weight:700;color:#084a9e;margin-bottom:6px">트레이너 코멘트</div><div style="font-size:13px;color:#222;line-height:1.6">${_esc(tc).replace(/\n/g,'<br>')}</div></div>`}
   // 교정 운동 추천 섹션
   const exRecs=getRecommendedExercises(aggB);
   if(exRecs.length){

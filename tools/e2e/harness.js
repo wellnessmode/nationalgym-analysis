@@ -6,6 +6,7 @@ const { execSync } = require('child_process');
 const ROOT = path.resolve(__dirname, '../..'), CACHE = path.join(ROOT, 'tools/.cache');
 const TASKS_VER = '0.10.18';
 const MODEL = t => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${t}/float16/1/pose_landmarker_${t}.task`;
+const LIBS = { jspdf: '2.5.1', html2canvas: '1.4.1' };
 const SAMPLES = { 'front.jpg': 'https://storage.googleapis.com/mediapipe-assets/male_full_height_hands.jpg', 'lunge.jpg': 'https://storage.googleapis.com/mediapipe-assets/pose.jpg' };
 
 function ensureAssets(tiers) {
@@ -15,6 +16,10 @@ function ensureAssets(tiers) {
     console.error('↓ @mediapipe/tasks-vision@' + TASKS_VER);
     execSync(`npm pack @mediapipe/tasks-vision@${TASKS_VER} --silent && tar xzf mediapipe-tasks-vision-${TASKS_VER}.tgz && rm -f mediapipe-tasks-vision-${TASKS_VER}.tgz`, { cwd: CACHE, stdio: 'inherit' });
   }
+  // PDF 리포트 경로 검증용(jsPDF · html2canvas) — 앱이 쓰는 것과 같은 버전
+  for (const [n, v] of Object.entries(LIBS)) { const dir = path.join(CACHE, 'lib', n);
+    if (!fs.existsSync(path.join(dir, 'package.json'))) { console.error(`↓ ${n}@${v}`); fs.mkdirSync(dir, { recursive: true });
+      execSync(`npm pack ${n}@${v} --silent && tar xzf ${n}-${v}.tgz -C "${dir}" --strip-components=1 && rm -f ${n}-${v}.tgz`, { cwd: path.join(CACHE, 'lib'), stdio: 'inherit' }); } }
   for (const t of (tiers || ['lite', 'full'])) get(MODEL(t), path.join(CACHE, `pose_${t}.task`));
   for (const [n, u] of Object.entries(SAMPLES)) get(u, path.join(CACHE, 'img', n));
 }
@@ -82,6 +87,8 @@ async function launch(opt) {
     if ((m = u.match(/@mediapipe\/tasks-vision@[\d.]+\/wasm\/(.+)$/))) return file(path.join(CACHE, 'package/wasm', m[1]));
     if (/@mediapipe\/tasks-vision@[\d.]+\/?$/.test(u)) return file(path.join(CACHE, 'package/vision_bundle.mjs'));
     if ((m = u.match(/pose_landmarker_(lite|full|heavy)\/float16\/[^/]+\/pose_landmarker_\w+\.task$/))) return file(path.join(CACHE, `pose_${m[1]}.task`));
+    if (/\/jspdf(@|\/)[\d.]+\/(dist\/)?jspdf\.umd\.min\.js$/.test(u)) return file(path.join(CACHE, 'lib/jspdf/dist/jspdf.umd.min.js'));
+    if (/\/html2canvas(@|\/)[\d.]+\/(dist\/)?html2canvas\.min\.js$/.test(u)) return file(path.join(CACHE, 'lib/html2canvas/dist/html2canvas.min.js'));
     return route.abort();
   });
   await page.addInitScript(o => { try { localStorage.setItem('ng_onb_v21', '1'); localStorage.setItem('ng_v3_notice', '1'); if (o.tier) localStorage.setItem('ng_pose_model', o.tier); localStorage.setItem('ng_voice', '0'); } catch (e) {}

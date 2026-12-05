@@ -269,3 +269,52 @@ test('촬영 게이트: 필수 조건 전부 통과해야 한다(한 항목만 �
   const side = project(toPlane(standing(), 'sideR'), { ...f, scale: 4.6, vis: { 12: 0.2, 24: 0.2, 26: 0.2, 28: 0.2 } });
   assert.equal(NGM.gate({ lm: side, tid: 'lat', hist: Array(8).fill(side), aspect: f.W / f.H }).ok, true);
 });
+
+test('촬영 게이트 — 몸 크기: 자세·방향·검사가 달라도 같은 거리면 같은 판정', () => {
+  const f = FRAMES[0], asp = f.W / f.H, gate = (lm, tid) => NGM.gate({ lm, tid, hist: Array(8).fill(lm), aspect: asp });
+  const P = (J, view, sc, extra) => project(toPlane(J, view), { ...f, scale: sc, ...(extra || {}) });
+  // 같은 사람·같은 거리(4.6px/cm ≈ 키가 화면의 61%): 서기·옆·뒤·팔 들기·숙이기 모두 같은 크기로 추정
+  const cases = { ant: P(standing(), 'front', 4.6), post: P(standing(), 'back', 4.6), lat: P(standing(), 'sideR', 4.6),
+    sh_flex_l: P(pose.abduct(standing(), 'L', 20), 'back', 4.6), trunk_l: P(pose.flex(standing(), 90), 'sideR', 4.6), trunk_b: P(pose.flex(standing(), 80), 'back', 4.6),
+    ohs_l: P(pose.armsOverhead(standing(), 175), 'sideR', 4.6), sku: P(standing(), 'front', 4.6) };
+  for (const [tid, lm] of Object.entries(cases)) { const g = gate(lm, tid);
+    near(g.size, 170 * 4.6 / f.H, 0.03, `${tid} 크기 추정 ${g.size}`);
+    assert.ok(!g.fails.some(x => x.code === 'near' || x.code === 'far'), `${tid}: 적정 거리인데 ${JSON.stringify(g.fails)}`); }
+  // 너무 가깝거나 멀면 검사 종류와 무관하게 같은 경계에서 걸린다(예전: 후면은 정면보다 12% 더 가까워도 통과, 전굴은 적정 거리에서 "더 가까이")
+  for (const [tid, view, J] of [['ant', 'front', standing()], ['post', 'back', standing()], ['sh_flex_l', 'back', standing()], ['trunk_l', 'sideR', pose.flex(standing(), 90)]]) {
+    assert.ok(gate(P(J, view, 6.0), tid).fails.some(x => x.code === 'far'), `${tid} 가까움(키 80%)`);
+    assert.ok(gate(P(J, view, 3.0), tid).fails.some(x => x.code === 'near'), `${tid} 멂(키 40%)`);
+    assert.ok(!gate(P(J, view, 5.4), tid).fails.some(x => x.code === 'far' || x.code === 'near'), `${tid} 상한 안(키 72%)`); }
+  // 한쪽 뼈가 카메라 쪽으로 향해 짧게 찍혀도(무릎 들기) 크기 추정은 유지
+  near(NGM.bodySize(P(pose.kneeUp(standing(), 'L', 80), 'front', 4.6), asp), 170 * 4.6 / f.H, 0.03);
+  // 가이드 박스 높이 = 허용 최대 크기
+  near(NGM.GUIDE.bottom - NGM.GUIDE.top, NGM.GATE.sizeMax, 1e-9);
+  // 누운 검사: 폰을 눕혀 몸이 영상의 긴 변을 따라 누움
+  const sup = sc => project(supine({ side: 'L', raise: 0 }), { W: 720, H: 1280, scale: sc, quarter: 90 });
+  assert.ok(!gate(sup(6), 'slr_l').fails.some(x => x.code === 'near' || x.code === 'far'), JSON.stringify(gate(sup(6), 'slr_l')));
+  assert.ok(gate(sup(4), 'slr_l').fails.some(x => x.code === 'near'));
+  // 화면이 가로로 돌아간 기기(태블릿·회전 잠금 해제 폰): 같은 거리면 같은 값·같은 판정 — 다리를 올려도 그대로
+  const gl = (lm) => NGM.gate({ lm, tid: 'slr_l', hist: Array(8).fill(lm), aspect: 1280 / 720 });
+  for (const raise of [0, 45, 85]) for (const sc of [4, 6, 7.2]) {
+    const a = gate(project(supine({ side: 'L', raise }), { W: 720, H: 1280, scale: sc, quarter: 90 }), 'slr_l');
+    const b = gl(project(supine({ side: 'L', raise }), { W: 1280, H: 720, scale: sc }));
+    near(b.size, a.size, 0.01, `누운 검사 크기: 세로 잠금 ${a.size} vs 가로 화면 ${b.size} (올림 ${raise}°, ${sc}px/cm)`);
+    near(a.size, 170 * sc / 1280, 0.03, '긴 변 대비 키');
+    const dist = g => (g.fails.find(x => x.code === 'near' || x.code === 'far') || {}).code || 'ok';
+    assert.equal(dist(b), dist(a), `거리 판정이 화면 방향에 따라 달라지면 안 된다(올림 ${raise}°, ${sc}px/cm)`);
+    assert.equal(dist(a), sc === 4 ? 'near' : 'ok');
+  }
+});
+
+test('촬영 게이트 — 측면: 가려진 쪽 관절이 흔들려도 보이는 쪽이 가만히 있으면 통과', () => {
+  const f = FRAMES[0], asp = f.W / f.H;
+  // 정측면: 좌우 어깨·골반이 거의 겹침(폭 ≈ 0). 가려진 오른쪽 관절은 가시성은 낮지 않게 나오지만 프레임마다 1~2% 튄다.
+  const base = project(toPlane(standing(), 'sideR'), { ...f, scale: 4.6 });
+  let seed = 3; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 - 0.5; };
+  const hist = Array.from({ length: 8 }, () => base.map((p, i) => [12, 14, 16, 24, 26, 28, 30, 32].includes(i) ? { ...p, x: p.x + rnd() * 0.03, y: p.y + rnd() * 0.02, visibility: 0.55 } : { ...p }));
+  const g = NGM.gate({ lm: hist[7], tid: 'lat', hist, aspect: asp });
+  assert.equal(g.ok, true, JSON.stringify(g.fails));
+  // 보이는 쪽이 움직이면 막는다
+  const mov = hist.map((h, k) => h.map((p, i) => [11, 23, 25, 27].includes(i) ? { ...p, x: p.x + k * 0.01 } : p));
+  assert.ok(NGM.gate({ lm: mov[7], tid: 'lat', hist: mov, aspect: asp }).fails.some(x => x.code === 'still'));
+});

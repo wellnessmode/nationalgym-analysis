@@ -469,11 +469,28 @@ NGM.medianPose=function(sets){
 
 // ───────────────────────── 8. 촬영 조건 게이트 ─────────────────────────
 // 점수 합산이 아니라 '필수 조건 전부 통과'. 실패 사유는 우선순위대로 하나만 안내한다.
-// 거리: 서서 하는 전신 검사에서 코~발목이 영상 높이의 40~64% (머리끝~발 약 46~74%).
-//  폰을 세로로 든 일반 카메라 기준 약 2~3m. 더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다.
-//  모델은 사람 영역을 잘라 256×256으로 줄여서 보므로, 화면을 더 크게 채운다고 인식이 정밀해지지 않는다.
-NGM.GATE={visMin:0.6,spanMin:0.40,spanMax:0.64,centerTol:0.16,rollMax:3,pitchMax:12,stillMax:0.004,boneCv:0.10,sideYawMax:0.22};
-// 촬영 가이드 박스(영상 정규화 좌표). 박스 = 몸이 들어갈 수 있는 최대 크기(게이트 상한과 같음),
+// 거리: 몸 크기(뼈 길이로 추정한 키)가 영상 높이의 46~74%. 폰을 세로로 든 일반 카메라 기준 약 2~3m.
+//  더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다. 모델은 사람 영역을 잘라 256×256으로 줄여서 보므로,
+//  화면을 더 크게 채운다고 인식이 정밀해지지 않는다. 누운 검사는 몸이 영상의 긴 변을 따라 눕는다(긴 변의 60~98%).
+NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillMax:0.004,boneCv:0.10,sideYawMax:0.22};
+// 몸 크기 추정: 몸통(어깨 중점→골반 중점)·허벅지·정강이 길이를 키 대비 표준 비율로 나눈 값들 가운데 둘째로 큰 값.
+//  카메라 쪽으로 향한 뼈는 짧게 찍히므로 큰 쪽을 믿되, 하나가 튀는 것은 걸러낸다. 반환: 키 / 영상 높이 (자세·방향과 무관).
+//  '필요 관절의 세로 범위'로 재면 숙인 자세(전굴)나 코·발목을 안 쓰는 검사에서 같은 거리라도 값이 달라진다.
+const PROP={trunk:0.288,thigh:0.245,shank:0.246}; // 인체 분절 길이 비율(Drillis & Contini)
+NGM.bodySize=function(lm,aspect){
+  if(!lm)return null;
+  const asp=aspect||1, g=i=>lm[i]&&(lm[i].visibility||0)>=0.5?lm[i]:null;
+  const len=(a,b)=>a&&b?Math.hypot((a.x-b.x)*asp,a.y-b.y):null;
+  const mid2=(a,b)=>a&&b?{x:(a.x+b.x)/2,y:(a.y+b.y)/2}:(a||b);
+  const est=[], push=(l,p)=>{ if(l!=null&&l>0)est.push(l/p); };
+  push(len(mid2(g(11),g(12)),mid2(g(23),g(24))),PROP.trunk);
+  push(len(g(23),g(25)),PROP.thigh); push(len(g(24),g(26)),PROP.thigh);
+  push(len(g(25),g(27)),PROP.shank); push(len(g(26),g(28)),PROP.shank);
+  if(!est.length)return null;
+  est.sort((x,y)=>y-x);
+  return est.length>=3?est[1]:est[0];
+};
+// 촬영 가이드 박스(영상 정규화 좌표). 박스 높이(0.74) = 몸이 들어갈 수 있는 최대 크기(GATE.sizeMax 와 같음),
 // body = 키 170cm 기준 실루엣이 박스 높이에서 차지하는 비율(목표 크기). halfW 는 영상 높이 대비 반폭.
 NGM.GUIDE={top:0.16,bottom:0.90,halfW:0.23,body:0.81};
 const REQ={
@@ -502,18 +519,15 @@ NGM.gate=function(a){
   const low=req.filter(i=>!vis(i));
   if(low.length)add('vis',low.length>=3?'몸 전체가 잘 보이게 서 주세요':'가려진 관절이 있어요 — 팔·다리가 보이게');
   const pts=req.map(i=>lm[i]).filter(p=>p&&(p.visibility||0)>=0.5);
-  let span=null,cx=null;
-  if(pts.length>=3){
-    const ys=pts.map(p=>p.y), xs=pts.map(p=>p.x);
-    const sy=Math.max(...ys)-Math.min(...ys), sx=(Math.max(...xs)-Math.min(...xs));
-    span=view==='supine'?Math.max(sy,sx):sy; cx=(Math.max(...xs)+Math.min(...xs))/2;
-    // 머리·발끝이 빠진 관절 세트는 그만큼 짧으므로 하한을 낮춘다
-    const full=req.indexOf(0)>=0&&(req.indexOf(27)>=0||req.indexOf(28)>=0);
-    const k=full?1:(req.indexOf(27)>=0||req.indexOf(28)>=0?0.85:0.5);
-    if(span<G.spanMin*k)add('near','조금 더 가까이 와 주세요');
-    else if(span>G.spanMax*(full?1:1.02))add('far','조금 더 뒤로 가 주세요');
-    if(view!=='supine'&&Math.abs(cx-0.5)>G.centerTol)add('center',cx<0.5?'화면 가운데로 — 오른쪽으로 조금':'화면 가운데로 — 왼쪽으로 조금');
-  }
+  let cx=null; if(pts.length>=3){ const xs=pts.map(p=>p.x); cx=(Math.max(...xs)+Math.min(...xs))/2; }
+  // 누운 검사는 몸이 영상의 '긴 변'을 따라 눕는다 → 긴 변 대비 크기로 본다.
+  // (화면이 가로로 돌아간 기기든, 세로로 잠근 채 폰만 눕힌 기기든 같은 거리면 같은 값이 되게)
+  const size0=NGM.bodySize(lm,asp);
+  const size=size0==null?null:(view==='supine'?size0/Math.max(1,asp):size0);
+  if(size!=null){ const sup=view==='supine';
+    if(size<(sup?G.supMin:G.sizeMin))add('near','조금 더 가까이 와 주세요');
+    else if(size>(sup?G.supMax:G.sizeMax))add('far','조금 더 뒤로 가 주세요'); }
+  if(cx!=null&&view!=='supine'&&Math.abs(cx-0.5)>G.centerTol)add('center',cx<0.5?'화면 가운데로 — 오른쪽으로 조금':'화면 가운데로 — 왼쪽으로 조금');
   if(a.level&&view!=='supine'){
     if(Math.abs(a.level.roll)>G.rollMax)add('roll',a.level.tilt>0?'폰이 오른쪽으로 기울었어요 — 수평으로':'폰이 왼쪽으로 기울었어요 — 수평으로');
     else if(Math.abs(a.level.pitch)>G.pitchMax)add('pitch',a.level.pitch>0?'폰이 뒤로 젖혀졌어요 — 똑바로 세워 주세요':'폰이 앞으로 숙여졌어요 — 똑바로 세워 주세요');
@@ -523,18 +537,21 @@ NGM.gate=function(a){
     const torso=Math.hypot(sh.x-hp.x,sh.y-hp.y);
     if(torso>0&&tid==='lat'&&Math.abs(lm[11].x-lm[12].x)*asp/torso>G.sideYawMax)add('yaw','몸을 완전히 옆으로 돌려 서 주세요');
   }
-  // 정지: 최근 프레임 사이 핵심 관절 평균 이동량
+  // 정지·인식 안정: 이 검사가 실제로 쓰는(보이는) 관절만 본다. 측면에서 가려진 쪽 관절은 모델의 추정값이라
+  // 가만히 서 있어도 흔들리고, 겹쳐 보이는 좌우 어깨·골반 사이 거리는 0에 가까워 변동률이 터진다.
   const hist=a.hist||[];
+  const CORE0=[11,12,23,24,25,26,27,28].filter(i=>req.indexOf(i)>=0), CORE=CORE0.length>=3?CORE0:[11,12,23,24,25,26,27,28];
   let still=false;
-  if(hist.length>=6){ const CORE=[11,12,23,24,25,26,27,28]; let mv=0,c=0;
+  if(hist.length>=6){ let mv=0,c=0;
     for(let f=1;f<hist.length;f++)CORE.forEach(i=>{ const p=hist[f-1][i],q2=hist[f][i]; if(p&&q2&&(p.visibility||0)>.5&&(q2.visibility||0)>.5){ mv+=Math.hypot((p.x-q2.x)*asp,p.y-q2.y); c++; } });
     still=c>0&&(mv/c)<G.stillMax; }
   if(!still)add('still','그대로 잠시 멈춰 주세요');
-  if(hist.length>=6){ const B=[[11,12],[23,24],[23,25],[24,26]]; let cs=0,cn=0;
+  if(hist.length>=6){ const B=[[11,12],[23,24],[11,23],[12,24],[23,25],[24,26],[25,27],[26,28]].filter(([p,q2])=>CORE.indexOf(p)>=0&&CORE.indexOf(q2)>=0); let cs=0,cn=0;
     B.forEach(([p,q2])=>{ const ls=hist.slice(-6).map(f=>{ const A=f[p],Bq=f[q2]; return A&&Bq&&(A.visibility||0)>=.5&&(Bq.visibility||0)>=.5?Math.hypot((A.x-Bq.x)*asp,A.y-Bq.y):null; }).filter(x=>x!=null);
-      if(ls.length>=4){ const m=mean(ls), s=sd(ls)||0; if(m>0){ cs+=s/m; cn++; } } });
+      if(ls.length>=4){ const m=mean(ls), sdv=sd(ls)||0; if(m>=0.04){ cs+=sdv/m; cn++; } } }); // 화면에서 너무 짧은 뼈는 제외(변동률이 의미 없다)
     if(cn&&cs/cn>G.boneCv)add('unstable','인식이 불안정해요 — 배경과 조명을 확인해 주세요'); }
-  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),span,cx};
+  // size = 몸 크기(키/영상 높이, 누운 검사는 키/영상 긴 변). span 은 예전 이름(같은 값) — 저장된 촬영 조건·After 거리 비교가 쓴다.
+  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx};
 };
 
 root.NGM=NGM;
