@@ -6624,7 +6624,7 @@ async function cloudSave(){
 // v1.14.1: 관리자 비밀번호 — 이 비밀번호 입력 시 모든 트레이너 세션 열람 가능
 // v1.29: 관리자 비밀번호 하드코딩 제거 (공개 저장소에 자격증명 노출 — 보안 사고 경로).
 // 관리자 모드는 별도 입력한 관리자용 비밀번호를 서버(Worker)가 검증하는 방식으로 전환.
-// ⚠ Worker에서 기존 'nationalgym-admin' 값을 반드시 폐기·교체할 것.
+// ⚠ Worker에서 기존 관리자 비밀번호 값을 반드시 폐기·교체할 것.
 const ADMIN_MODE_KEY='ng_admin_mode';
 function isAdminMode(){ return sessionStorage.getItem(ADMIN_MODE_KEY)==='1'; }
 // v1.29: 관리자 비밀번호는 세션 한정 별도 보관 — 트레이너의 앱 비밀번호(ng_app_pw)를
