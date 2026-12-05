@@ -1,136 +1,84 @@
 #!/usr/bin/env node
 // ─────────────────────────────────────────────────────────────────────────────
-// 재촬영 재현성 테스트 (repeat-test)
+// 재촬영 재현성 테스트 (v3 — 앱의 실제 측정 경로)
 //
-// 목적: "같은 사람을 다시 찍으면 값이 달라진다"를 감이 아니라 숫자로 본다.
-//       같은 사람·같은 자세 사진(= 참값이 변하지 않음)을 서는 위치·거리·조명·
-//       폰 기울기만 바꿔 N번 넣고, 앱의 실제 calcM()이 내는 지표의 표준편차와
-//       범위를 잰다. 수정 전후에 같은 명령을 돌려 편차가 줄었는지 비교한다.
+// 목적: "같은 사람을 다시 찍으면 값이 달라진다"를 숫자로 본다.
+//       같은 사람·같은 자세 사진(= 참값이 변하지 않음)을 서는 위치·거리·조명·폰 기울기만 바꿔
+//       N번 넣고, 앱이 실제로 쓰는 함수(detectStill → calcM → NGM.judge)가 내는 값의 흩어짐과
+//       판정이 뒤집히는 비율을 잰다. docs/vapor-benchmark-2026-11.md 3장과 같은 조건이다.
 //
-// 실행:  node tools/repeat-test/run.js
-//        TIERS=lite,full,heavy N=30 IMGS=내사진.jpg node tools/repeat-test/run.js
-// 필요:  playwright(크로미움). 포즈 모델·라이브러리·샘플 사진은 첫 실행 때
-//        tools/repeat-test/.cache/ 로 내려받는다(깃에는 올리지 않음).
+// 실행:  node tools/repeat-test/run.js            (N=30, 세션 20)
+//        N=10 SESS=6 node tools/repeat-test/run.js  (빠르게)
+// 필요:  playwright(크로미움). 모델·샘플 사진은 tools/.cache 로 내려받는다.
 //
-// 조건: B = 센서 노이즈만(같은 프레이밍)      C = 재촬영(위치·거리·조명)
-//       D = C + 폰 기울기 ±2°                 F = 라이브 추적(VIDEO 모드) 프레임 간
-// 방식: single = 1회 검출   tta8 = 같은 프레임을 이동·확대·좌우반전 8회 검출한 중앙값
+// 조건: C = 재촬영(위치 ±5%, 인물 크기 62~86%, 조명 ±20%, 센서 노이즈)
+//       D = C + 폰 기울기 ±2° (기울기는 센서가 ±0.2° 오차로 알려 준다고 가정 → 앱이 보정)
+// 판정 안정성: 한 세션 = 자세를 풀었다 다시 선 3회 촬영(조건 D)의 중앙값 + 오차 감안 판정.
+//       비교 대상(예전 방식) = 1회 촬영 값을 폰 기울기 보정 없이 3°/5° 기준으로 바로 판정.
+//
+// 한계: 사진 한 장을 다시 배치한 합성 실험이다. 실제 현장의 자세 흔들림·옷 주름·카메라 높이 차이는
+//       들어 있지 않으므로 아래 수치는 '가장 좋은 경우'다. 현장 재현성은 실제 회원 반복 측정으로 따로 재야 한다.
 // ─────────────────────────────────────────────────────────────────────────────
-const http = require('http'), fs = require('fs'), path = require('path');
-const { execSync } = require('child_process');
-const ROOT = path.resolve(__dirname, '../..'), CACHE = path.join(__dirname, '.cache');
-const APP = process.env.APP || 'motion-beta.html';
-const TASKS_VER = '0.10.18';
-const SAMPLE = 'https://storage.googleapis.com/mediapipe-assets/male_full_height_hands.jpg';
-const MODEL = t => `https://storage.googleapis.com/mediapipe-models/pose_landmarker/pose_landmarker_${t}/float16/latest/pose_landmarker_${t}.task`;
-const TIERS = (process.env.TIERS || 'full').split(',');
-const N = +(process.env.N || 30);
-
-function ensureAssets() {
-  fs.mkdirSync(CACHE, { recursive: true });
-  const get = (url, file) => { if (!fs.existsSync(file) || fs.statSync(file).size < 1000) { console.error('↓', url); execSync(`curl -sSL --fail --max-time 300 -o "${file}" "${url}"`, { stdio: 'inherit' }); } };
-  if (!fs.existsSync(path.join(CACHE, 'package/vision_bundle.mjs'))) {
-    console.error('↓ @mediapipe/tasks-vision@' + TASKS_VER);
-    execSync(`npm pack @mediapipe/tasks-vision@${TASKS_VER} --silent && tar xzf mediapipe-tasks-vision-${TASKS_VER}.tgz`, { cwd: CACHE, stdio: 'inherit' });
-  }
-  for (const t of TIERS) get(MODEL(t), path.join(CACHE, `pose_${t}.task`));
-  get(SAMPLE, path.join(CACHE, 'sample.jpg'));
-}
-
-const MIME = { '.html': 'text/html', '.js': 'text/javascript', '.mjs': 'text/javascript', '.wasm': 'application/wasm', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp' };
-function serve() {
-  const extra = {}; // /img/<n> → 사용자가 준 사진 절대경로
-  const srv = http.createServer((q, s) => {
-    const u = decodeURIComponent(q.url.split('?')[0]);
-    const f = u.startsWith('/cache/') ? path.join(CACHE, u.slice(7)) : (extra[u] || path.join(ROOT, u));
-    fs.readFile(f, (e, b) => { if (e) { s.writeHead(404); return s.end(); } s.writeHead(200, { 'content-type': MIME[path.extname(f).toLowerCase()] || 'application/octet-stream' }); s.end(b); });
-  });
-  return { srv, extra };
-}
-
-// ── 브라우저 안에서 실행되는 본체 ──
-async function inPage({ IMGS, TIERS, N }) {
-  const vision = await import('/cache/package/vision_bundle.mjs');
-  const fileset = await vision.FilesetResolver.forVisionTasks('/cache/package/wasm');
-  const mk = (tier, mode) => vision.PoseLandmarker.createFromOptions(fileset, { baseOptions: { modelAssetPath: `/cache/pose_${tier}.task`, delegate: 'CPU' }, runningMode: mode, numPoses: 1, minPoseDetectionConfidence: 0.5, minPosePresenceConfidence: 0.5, minTrackingConfidence: 0.5 });
-  let seed = 1; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  const gauss = () => { let u = 0, v = 0; while (!u) u = rnd(); while (!v) v = rnd(); return Math.sqrt(-2 * Math.log(u)) * Math.cos(2 * Math.PI * v); };
-  const load = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
-  const FW = 720, FH = 1280; // 세로 카메라 프레임
-  function frame(img, p) { // 인물을 프레임에 배치: scale·tx·ty(위치/거리), rot(폰 기울기°), bright(조명), noise(센서)
-    const c = document.createElement('canvas'); c.width = FW; c.height = FH; const x = c.getContext('2d'); x.fillStyle = '#d9d6d0'; x.fillRect(0, 0, FW, FH);
-    const s = Math.min(FW / img.width, FH / img.height) * (p.scale || 1);
-    x.save(); x.translate(FW / 2 + (p.tx || 0) * FW, FH / 2 + (p.ty || 0) * FH); x.rotate((p.rot || 0) * Math.PI / 180); x.filter = `brightness(${p.bright || 1})`;
-    x.drawImage(img, -img.width * s / 2, -img.height * s / 2, img.width * s, img.height * s); x.restore();
-    if (p.noise) { const d = x.getImageData(0, 0, FW, FH), a = d.data; for (let i = 0; i < a.length; i += 4) { const n = gauss() * p.noise; a[i] += n; a[i + 1] += n; a[i + 2] += n; } x.putImageData(d, 0, 0); }
-    return c;
-  }
-  const SWAP = [[1, 4], [2, 5], [3, 6], [7, 8], [9, 10], [11, 12], [13, 14], [15, 16], [17, 18], [19, 20], [21, 22], [23, 24], [25, 26], [27, 28], [29, 30], [31, 32]];
-  const VARS = [[1, 0, 0, 0], [1, 0, 0, 1], [0.94, 8, -6, 0], [0.94, -8, 6, 1], [1.06, -10, 4, 0], [1.06, 10, -4, 1], [1, 12, 10, 0], [1, -12, -10, 1]]; // [확대, dx, dy, 좌우반전]
-  function detect(lmk, c, vars) { // 변형본마다 검출 → 원본 좌표로 역변환 → 관절별 중앙값
-    const sets = [];
-    for (const [s, dx, dy, fl] of vars) {
-      let src = c;
-      if (s !== 1 || dx || dy || fl) { src = document.createElement('canvas'); src.width = FW; src.height = FH; const x = src.getContext('2d'); x.fillStyle = '#d9d6d0'; x.fillRect(0, 0, FW, FH); x.translate(FW / 2 + dx, FH / 2 + dy); x.scale(fl ? -s : s, s); x.drawImage(c, -FW / 2, -FH / 2); }
-      const r = lmk.detect(src); if (!r.landmarks || !r.landmarks[0]) continue;
-      let l = r.landmarks[0].map(p => ({ x: (((p.x * FW - FW / 2 - dx) / (fl ? -s : s)) + FW / 2) / FW, y: (((p.y * FH - FH / 2 - dy) / s) + FH / 2) / FH, z: p.z, visibility: p.visibility }));
-      if (fl) { l = l.slice(); for (const [a, b] of SWAP) { const t = l[a]; l[a] = l[b]; l[b] = t; } }
-      sets.push(l);
-    }
-    if (!sets.length) return null;
-    const med = a => { const s = a.slice().sort((p, q) => p - q), m = s.length >> 1; return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2; };
-    return sets[0].map((_, i) => ({ x: med(sets.map(s => s[i].x)), y: med(sets.map(s => s[i].y)), z: 0, visibility: med(sets.map(s => s[i].visibility)) }));
-  }
-  const ang3 = (l, a, b, c) => { const v1x = (l[a].x - l[b].x) * FW, v1y = (l[a].y - l[b].y) * FH, v2x = (l[c].x - l[b].x) * FW, v2y = (l[c].y - l[b].y) * FH; return Math.acos(Math.max(-1, Math.min(1, (v1x * v2x + v1y * v2y) / (Math.hypot(v1x, v1y) * Math.hypot(v2x, v2y))))) * 180 / Math.PI; };
-  const KEYS = ['shoulderTilt', 'hipTilt', 'headTilt', 'spineAngle', 'potsi', 'shoulderAbductionL', 'shoulderAbductionR', 'kneeL', 'kneeR', 'elbowL', 'elbowR'];
-  const metrics = lm => { if (!lm) return null; const m = calcM(_normLM(lm), FW, FH); m.kneeL = ang3(lm, 23, 25, 27); m.kneeR = ang3(lm, 24, 26, 28); m.elbowL = ang3(lm, 11, 13, 15); m.elbowR = ang3(lm, 12, 14, 16); const o = {}; for (const k of KEYS) if (typeof m[k] === 'number' && isFinite(m[k])) o[k] = m[k]; return o; };
-  const stat = arr => { const a = arr.filter(v => typeof v === 'number'); if (a.length < 2) return null; const mean = a.reduce((s, v) => s + v, 0) / a.length; const sd = Math.sqrt(a.reduce((s, v) => s + (v - mean) ** 2, 0) / (a.length - 1)); return { n: a.length, mean: +mean.toFixed(2), sd: +sd.toFixed(2), range: +(Math.max(...a) - Math.min(...a)).toFixed(2) }; };
-  const agg = rows => { const o = { detected: rows.filter(Boolean).length + '/' + rows.length }; for (const k of KEYS) { const s = stat(rows.map(r => r && r[k])); if (s) o[k] = s; } return o; };
-  const reshoot = roll => () => ({ scale: 0.72 + rnd() * 0.26, tx: (rnd() - .5) * 0.10, ty: (rnd() - .5) * 0.06, bright: 0.8 + rnd() * 0.4, noise: 3, rot: roll ? (rnd() - .5) * 2 * roll : 0 });
-  const CONDS = [['B_센서노이즈만', () => ({ noise: 3 })], ['C_재촬영(위치·거리·조명)', reshoot(0)], ['D_재촬영+폰기울기±2°', reshoot(2)]];
-  const res = {};
-  for (const name of IMGS) {
-    const img = await load(name); res[name] = {};
-    for (const tier of TIERS) {
-      const R = res[name][tier] = {}; const lmk = await mk(tier, 'IMAGE');
-      for (const [cond, gen] of CONDS) {
-        seed = 4242; const single = [], tta8 = [];
-        for (let i = 0; i < N; i++) { const c = frame(img, gen()); single.push(metrics(detect(lmk, c, VARS.slice(0, 1)))); tta8.push(metrics(detect(lmk, c, VARS))); }
-        R[cond] = { single: agg(single), tta8: agg(tta8) };
-      }
-      lmk.close();
-      const lmV = await mk(tier, 'VIDEO'); seed = 31337; const rows = []; let ts = 1000;
-      for (let i = 0; i < 45; i++) { ts += 33; const r = lmV.detectForVideo(frame(img, { noise: 3 }), ts); rows.push(r.landmarks && r.landmarks[0] ? metrics(r.landmarks[0]) : null); }
-      R['F_라이브추적_프레임간'] = { single: agg(rows.slice(15)) }; lmV.close();
-    }
-  }
-  return res;
-}
+'use strict';
+const path = require('path');
+const { launch } = require(path.join(__dirname, '../e2e/harness.js'));
+const N = +(process.env.N || 30), SESS = +(process.env.SESS || 20), TIER = process.env.TIER || 'full';
 
 (async () => {
-  ensureAssets();
-  const { chromium } = require('playwright');
-  const { srv, extra } = serve();
-  await new Promise(r => srv.listen(0, '127.0.0.1', r));
-  const base = 'http://127.0.0.1:' + srv.address().port;
-  const IMGS = (process.env.IMGS ? process.env.IMGS.split(',') : []).map((p, i) => { const u = `/img/${i}${path.extname(p)}`; extra[u] = path.resolve(p); return u; });
-  if (!IMGS.length) IMGS.push('/cache/sample.jpg');
-  const br = await chromium.launch({ args: ['--no-sandbox'] });
-  const pg = await br.newPage();
-  pg.on('pageerror', e => console.error('PAGE ERROR', String(e).slice(0, 200)));
-  await pg.route(u => !u.href.startsWith(base), r => r.abort()); // 외부 CDN 차단 — 로컬 자산만 사용
-  await pg.addInitScript(() => { try { localStorage.setItem('ng_onb_v21', '1'); } catch (e) {} });
-  await pg.goto(`${base}/${APP}`, { waitUntil: 'domcontentloaded' });
-  await pg.waitForFunction(() => typeof calcM === 'function' && typeof _normLM === 'function');
-  const out = await pg.evaluate(inPage, { IMGS, TIERS, N });
-  await br.close(); srv.close();
-  const SHOW = (process.env.SHOW || 'shoulderTilt,hipTilt,headTilt,spineAngle,shoulderAbductionR,kneeL,elbowR').split(',');
-  for (const [img, tiers] of Object.entries(out)) for (const [tier, R] of Object.entries(tiers)) {
-    console.log(`\n══ ${img} · 모델 ${tier} · N=${N} ══`);
-    for (const [cond, methods] of Object.entries(R)) for (const [method, v] of Object.entries(methods)) {
-      console.log(`${cond} · ${method}  (검출 ${v.detected})`);
-      for (const k of SHOW) if (v[k]) console.log(`   ${k.padEnd(20)} 평균 ${String(v[k].mean).padStart(7)}°   표준편차 ${String(v[k].sd).padStart(5)}°   범위 ${String(v[k].range).padStart(5)}°`);
-    }
-  }
-  if (process.env.OUT) fs.writeFileSync(process.env.OUT, JSON.stringify(out, null, 1));
+  const h = await launch({ tier: TIER });
+  try {
+    const out = await h.page.evaluate(async ({ N, SESS }) => {
+      await ensurePoseEngine();
+      const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = '/_cache/img/front.jpg'; });
+      let seed = 20261205; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      const uni = (a, b) => a + (b - a) * rnd(), gauss = () => { let s = 0; for (let i = 0; i < 12; i++) s += rnd(); return s - 6; };
+      // 재촬영 한 장: 세로 프레임에 인물을 다시 배치. p:{roll(폰 기울기 → 영상 내용이 그만큼 돌아감), lean(사람이 실제로 기운 각)}
+      const shot = p => { const W = 720, H = 1280, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+        const g = Math.round(205 + uni(-12, 12)); x.fillStyle = `rgb(${g},${g - 3},${g - 9})`; x.fillRect(0, 0, W, H);
+        const s = Math.min(W / img.width, H / img.height) * uni(0.62, 0.86);
+        x.filter = `brightness(${uni(0.8, 1.2).toFixed(3)}) contrast(${uni(0.92, 1.08).toFixed(3)})`;
+        x.translate(W / 2, H / 2); x.rotate((p.roll || 0) * Math.PI / 180); x.translate(uni(-0.05, 0.05) * W, uni(-0.03, 0.03) * H); x.rotate((p.lean || 0) * Math.PI / 180);
+        x.drawImage(img, -img.width * s / 2, -img.height * s / 2, img.width * s, img.height * s);
+        x.setTransform(1, 0, 0, 1, 0, 0); x.filter = 'none';
+        const d = x.getImageData(0, 0, W, H), a = d.data; for (let i = 0; i < a.length; i += 4) { const n = (rnd() - 0.5) * 8; a[i] += n; a[i + 1] += n; a[i + 2] += n; } x.putImageData(d, 0, 0);
+        return c; };
+      const KEYS = ['shoulderTilt', 'spineAngle', 'hipTilt'];
+      const measure = async p => { const roll = p.roll || 0, sensed = p.roll == null ? 0 : roll + gauss() * 0.2; // 센서가 알려 주는 기울기(오차 ±0.2°)
+        const c = shot(p), d = await detectStill(c, 'ant'); if (!d || !d.landmarks) return null;
+        const fix = calcM(d.landmarks, c.width, c.height, { tid: 'ant', roll: sensed }), raw = calcM(d.landmarks, c.width, c.height, { tid: 'ant', roll: 0 });
+        const o = {}; KEYS.forEach(k => { o[k] = fix[k]; o[k + 'Raw'] = raw[k]; }); return o; };
+      const stat = (rows, k) => { const v = rows.map(r => r[k]).filter(x => typeof x === 'number'); return { sd: NGM.util.sd(v), range: Math.max(...v) - Math.min(...v), mean: NGM.util.mean(v), n: v.length }; };
+      const res = { N, SESS, eng: engInfo() };
+      // ── 흩어짐: C(수평) · D(폰 ±2°, 보정) · D(보정 안 함) ──
+      const C = [], D = [];
+      for (let i = 0; i < N; i++) { const r = await measure({}); if (r) C.push(r); }
+      for (let i = 0; i < N; i++) { const r = await measure({ roll: uni(-2, 2) }); if (r) D.push(r); }
+      res.spread = {}; KEYS.forEach(k => { res.spread[k] = { C: stat(C, k), D: stat(D, k), Draw: stat(D, k + 'Raw') }; });
+      // ── 판정 안정성: 세션(3회 촬영 중앙값 + 오차 감안) vs 예전 방식(1회, 보정 없음, 값 그대로) ──
+      const judgeSession = async lean => { const reps = []; for (let j = 0; j < 3; j++) { const r = await measure({ roll: uni(-2, 2), lean }); if (r) reps.push(r); }
+        const o = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { const vs = reps.map(r => r[k]), d = NGM.DEF[k];
+          const u = Math.max(d.sem * 0.6, 1.25 * (NGM.util.sd(vs) || 0) / Math.sqrt(vs.length)), med = NGM.util.med(vs);
+          let lv = NGM.judge(k, med, { u }).level; if (lv === 'bad' && !(vs.every(v => v > 0) || vs.every(v => v < 0))) lv = 'warn';
+          o[k] = { now: lv, old: NGM.judge(k, reps[0][k + 'Raw']).level, med }; }); return o; };
+      const flips = arr => { const cnt = {}; arr.forEach(v => cnt[v] = (cnt[v] || 0) + 1); const top = Math.max(...Object.values(cnt)); return { rate: 1 - top / arr.length, cnt }; };
+      res.verdict = {};
+      for (const lean of [0, 4]) { const S = []; for (let i = 0; i < SESS; i++) S.push(await judgeSession(lean));
+        res.verdict[lean] = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { res.verdict[lean][k] = { mean: NGM.util.mean(S.map(s => s[k].med)), now: flips(S.map(s => s[k].now)), old: flips(S.map(s => s[k].old)) }; }); }
+      return res;
+    }, { N, SESS });
+
+    const f = (x, n) => (x == null ? '—' : x.toFixed(n == null ? 2 : n)), KO = { shoulderTilt: '어깨 기울기', spineAngle: '몸통 기울기', hipTilt: '골반 기울기(모델 추정점 — 앱에서는 판정 안 함)' };
+    console.log(`\n재촬영 재현성 — 앱 실제 경로 (모델 ${out.eng.t}@${out.eng.m}/${out.eng.d}, N=${out.N})`);
+    console.log('표준편차 / 범위(최대−최소), 단위 °\n');
+    console.log('| 지표 | C 재촬영 | D 재촬영+폰 ±2° (보정) | D 보정 안 했을 때 |');
+    console.log('|---|---|---|---|');
+    for (const k of Object.keys(out.spread)) { const s = out.spread[k]; console.log(`| ${KO[k]} | ${f(s.C.sd)} / ${f(s.C.range, 1)} | ${f(s.D.sd)} / ${f(s.D.range, 1)} | ${f(s.Draw.sd)} / ${f(s.Draw.range, 1)} |`); }
+    console.log(`\n판정이 뒤집히는 비율 — ${out.SESS}세션 (조건 D)\n`);
+    console.log('| 사람의 실제 기울기 | 지표 | 평균 측정값 | 지금: 3회 중앙값 + 오차 감안 | 예전: 1회 · 보정 없음 · 값 그대로 |');
+    console.log('|---|---|---|---|---|');
+    for (const lean of Object.keys(out.verdict)) for (const k of Object.keys(out.verdict[lean])) { const v = out.verdict[lean][k];
+      console.log(`| 사진 그대로${+lean ? ` + ${lean}°` : ''} | ${KO[k]} | ${f(v.mean, 1)}° | ${f(v.now.rate * 100, 0)}% ${JSON.stringify(v.now.cnt)} | ${f(v.old.rate * 100, 0)}% ${JSON.stringify(v.old.cnt)} |`); }
+    console.log('\n※ 사진 한 장을 다시 배치한 합성 실험(가장 좋은 경우). 현장 재현성은 실제 회원 반복 측정으로 따로 재야 한다.');
+    if (h.errors.length) console.log('페이지 오류:', h.errors);
+  } finally { await h.close(); }
 })().catch(e => { console.error(e); process.exit(1); });
