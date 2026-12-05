@@ -4257,7 +4257,7 @@ async function processStaticShots(tid,slot,shots){
       const pose=det&&det.landmarks?det.landmarks:(sh.live||null);
       const m=pose?calcM(pose,img.width,img.height,{tid,roll:sh.roll}):{};
       reps.push({url,img,pose,det,m,sh,tracked:!(det&&det.landmarks)});
-      sh.canvas=null;
+      try{ sh.canvas.width=0; }catch(e){} sh.canvas=null; // 캡처 캔버스 메모리 즉시 반환(아이폰)
     }
   }finally{ try{ hideBuildingLoader(); }catch(e){} }
   const good=reps.filter(r=>r.pose);
@@ -5938,11 +5938,15 @@ function _resetTracker(){
 }
 function _detectFresh(src){ _resetTracker(); const r=poseLMVideo.detectForVideo(src,_poseTs()); return (r&&r.landmarks&&r.landmarks[0])?_normLM(r.landmarks[0]):null; }
 // 변형본 캔버스: 중심 기준 s배 확대 → (dx,dy) 이동 → 필요 시 좌우 반전 (NGM.ttaInvert 가 역변환)
+// 캔버스 하나를 돌려 쓴다 — 변형본마다 새 캔버스를 만들면 3회 촬영에 20장이 넘게 쌓여 아이폰의 캔버스 메모리 한도에 걸릴 수 있다.
+// (검출은 동기 호출이고 모델이 입력을 GPU로 복사해 가므로, 다음 변형본을 같은 캔버스에 덮어 그려도 안전하다.)
+let _ttaCv=null;
 function _ttaCanvas(src,v){
   if(v[0]===1&&!v[1]&&!v[2]&&!v[3])return src;
-  const W=src.width,H=src.height,c=document.createElement('canvas'); c.width=W; c.height=H;
-  const x=c.getContext('2d'); x.fillStyle='#808080'; x.fillRect(0,0,W,H);
+  const W=src.width,H=src.height,c=_ttaCv||(_ttaCv=document.createElement('canvas')); if(c.width!==W)c.width=W; if(c.height!==H)c.height=H;
+  const x=c.getContext('2d'); x.setTransform(1,0,0,1,0,0); x.fillStyle='#808080'; x.fillRect(0,0,W,H);
   x.translate(W/2+v[1]*W,H/2+v[2]*H); x.scale(v[3]?-v[0]:v[0],v[0]); x.drawImage(src,-W/2,-H/2,W,H);
+  x.setTransform(1,0,0,1,0,0);
   return c;
 }
 const _poseCoreScore=lms=>{ const CORE=[11,12,23,24,25,26,27,28];

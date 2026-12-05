@@ -107,3 +107,23 @@ exports['촬영 신뢰 등급: 손에 들고 찍거나 센서가 없으면 참�
   assert.ok(nosensor.u > hand.u && hand.u > 1.8, `오차 폭: 센서 없음 ${nosensor.u.toFixed(2)} > 손 촬영 ${hand.u.toFixed(2)} > 거치 1회 1.8`);
   return `손 촬영 ±${hand.u.toFixed(2)}° · 센서 없음 ±${nosensor.u.toFixed(2)}°`;
 };
+
+exports['수동 셔터 + "여기까지만": 찍어 둔 1장으로 마무리하면 1회 촬영(보통 등급)·수동 촬영으로 기록된다'] = () =>
+  withCam(makeCamVideo('cam_rot0', IMG, { still: 30 }), async page => {
+    await startOrientation(page, { tilt: 0 });
+    await page.evaluate(() => { toggleStaticReps(true); if (AUTO_CAP) toggleAutoCap(); openCam('ant', 'B'); });
+    await page.waitForFunction(() => typeof poseLMVideo !== 'undefined' && poseLMVideo && _lastGate && _lastGate.ok && levelSteady(), null, { timeout: 40000, polling: 200 });
+    await page.evaluate(() => armCapture()); // 수동 셔터 — 3초 카운트다운 뒤 1장
+    await page.waitForFunction(() => _repShots.length === 1, null, { timeout: 15000, polling: 100 });
+    const ui = await page.evaluate(() => ({ btn: document.getElementById('camRepDone').textContent, shown: document.getElementById('camRepDone').style.display, phase: _repPhase, open: document.getElementById('camOv').classList.contains('show') }));
+    await page.evaluate(() => finishRepsEarly());
+    await page.waitForFunction(() => { const s = SHOTS.ant && SHOTS.ant.B; return !!(s && s.pose && s.canvas) && !document.getElementById('camOv').classList.contains('show'); }, null, { timeout: 30000, polling: 200 });
+    const s = await snapshot(page, 'ant', 'B');
+    assert.equal(ui.shown, 'block'); assert.match(ui.btn, /1\/3 촬영됨/); assert.equal(ui.phase, 'reset'); assert.equal(ui.open, true, '3회 중 1회만 찍은 상태에서는 카메라가 열려 있어야 한다');
+    assert.equal(s.meta.nRep, 1); assert.equal(s.meta.auto, false, '수동 셔터'); assert.equal(s.meta.reps, undefined);
+    assert.equal(s.grade.g, 'B'); assert.match(s.grade.why, /1회 촬영/);
+    assert.ok(Math.abs(s.u - 1.8) < 1e-6, `1회 촬영의 어깨 기울기 오차 폭은 기본값의 1.5배(1.8°): ${s.u}`);
+    const after = await page.evaluate(() => ({ reps: _repShots.length, phase: _repPhase, timer: !!_cdTimer }));
+    assert.deepEqual(after, { reps: 0, phase: 'hold', timer: false }, '촬영 상태가 남아 있으면 다음 촬영에 섞인다');
+    return `${ui.btn} → 등급 ${s.grade.label}`;
+  });
