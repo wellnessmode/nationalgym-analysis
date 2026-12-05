@@ -1,0 +1,10 @@
+{
+  "name": "nationalgym-analysis",
+  "private": true,
+  "description": "NationalGym 바디스캔 — 정적 웹앱(빌드 불필요). 아래 스크립트는 측정 코어 검증용.",
+  "scripts": {
+    "build": "node tools/build.js",
+    "test": "node tools/build.js --check && node --test tools/tests/*.test.js",
+    "e2e": "node tools/e2e/run.js"
+  }
+}

@@ -3,7 +3,7 @@
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=5">
-<title>측정값 방법론 — NationalGym 바디스캔</title>
+<title>측정 방법·근거 — NationalGym 바디스캔</title>
 <style>
 *{box-sizing:border-box;margin:0;padding:0}
 :root{
@@ -45,188 +45,172 @@ section .src{font-size:11px;color:var(--tx3);margin-bottom:10px}
 .tag.back{background:#fef3c7;color:#92400e}
 .foot{margin:20px 0 0;padding:14px 16px;background:#fff;border:1px dashed var(--brd2);border-radius:var(--r);font-size:11.5px;color:var(--tx3);line-height:1.55}
 .foot b{color:var(--tx2)}
+table.t{width:100%;border-collapse:collapse;font-size:12.5px;margin:8px 0}
+table.t th{font-size:10.5px;color:var(--tx3);text-align:left;padding:6px 8px;border-bottom:1.5px solid var(--brd2);letter-spacing:.03em}
+table.t td{padding:7px 8px;border-bottom:1px solid var(--brd);vertical-align:top;color:var(--tx2);line-height:1.5}
+table.t td b{color:var(--tx)}
+.g{display:inline-block;font-size:10px;font-weight:800;padding:1px 7px;border-radius:4px;white-space:nowrap}
+.g.a{background:#dbeafe;color:#1e40af}.g.b{background:#fef3c7;color:#92400e}.g.m{background:#ede9fe;color:#5b21b6}.g.c{background:var(--bg3);color:var(--tx3)}
+ul.l{margin:6px 0 4px 18px;font-size:13px;color:var(--tx2);line-height:1.65}
+ul.l li{margin:2px 0}
 </style>
 </head>
 <body>
 <div class="wrap">
 
 <div class="hero">
-  <h1>📐 측정값 방법론</h1>
-  <p>NationalGym 바디스캔 — 트레이너용 임상 가이드<br>각 측정값이 어떤 랜드마크를 사용해 어떻게 계산되는지, 정상 범위와 해석 기준</p>
+  <h1>📐 측정 방법·근거</h1>
+  <p>NationalGym 바디스캔 v3.0 (베타) — 무엇을 어떻게 재는지, 어디까지 믿을 수 있는지<br>원칙: <b style="color:#fff">같은 사람을 다시 찍으면 같은 결과</b>가 나와야 하고, 측정 오차보다 작은 차이는 말하지 않는다</p>
 </div>
 
 <div class="toc">
   <h3>목차</h3>
   <ul>
-    <li><a href="#shoulderTilt">어깨 기울기</a></li>
-    <li><a href="#hipTilt">골반 기울기</a></li>
-    <li><a href="#headTilt">머리 기울기</a></li>
-    <li><a href="#cva">CVA (두개척추각)</a></li>
-    <li><a href="#headOffset">두부 전방 이동</a></li>
-    <li><a href="#spineAngle">체간 기울기</a></li>
-    <li><a href="#shoulderHipAlign">어깨-골반 편차</a></li>
-    <li><a href="#kneeAlign">무릎/골반 비율</a></li>
-    <li><a href="#slrAngle">SLR 각도</a></li>
-    <li><a href="#trunkFlex">전굴 ROM</a></li>
-    <li><a href="#qAngle">Q-angle (좌·우)</a></li>
-    <li><a href="#thoracicKyphosis">흉추 전경사</a></li>
-    <li><a href="#plumbline">플럼라인 편차 (귀/어깨/대전자/무릎)</a></li>
-    <li><a href="#potsi">POTSI / ATSI 대칭 지수</a></li>
-    <li><a href="#tilt-impact">📐 카메라 기울기와 정확도</a></li>
+    <li><a href="#principle">측정 원칙 4가지</a></li>
+    <li><a href="#capture">촬영 조건</a></li>
+    <li><a href="#detect">인식 방법</a></li>
+    <li><a href="#roll">폰 기울기 보정</a></li>
+    <li><a href="#metrics">지표 정의와 기준</a></li>
+    <li><a href="#judge">오차를 감안한 판정</a></li>
+    <li><a href="#change">전후 변화 판정</a></li>
+    <li><a href="#score">점수</a></li>
+    <li><a href="#grade">촬영 신뢰도</a></li>
+    <li><a href="#dropped">재지 않는 것</a></li>
+    <li><a href="#status">검증 상태와 한계</a></li>
+    <li><a href="#references">참고 문헌</a></li>
   </ul>
 </div>
 
-<section id="shoulderTilt">
-  <h2><span class="ko">어깨 기울기</span> <span class="tag front">전면</span><span class="tag back">후면</span><span class="nrm">정상 ±3° 이내</span></h2>
-  <div class="src">shoulderTilt · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">좌·우 어깨 견봉(어깨끝 뼈)을 잇는 직선이 <b>수평선과 이루는 각도</b>. 어깨 높이의 좌우 비대칭을 직관적으로 보여줍니다.</div></div>
-  <div class="row"><div class="lb">랜드마크</div><div class="vl">MediaPipe 11번(좌측 어깨 관절) → 견봉 외측으로 보정, 12번(우측 어깨) → 견봉 외측으로 보정.</div></div>
-  <div class="row"><div class="lb">계산식</div><div class="vl"><code>atan2(R어깨.y − L어깨.y, R어깨.x − L어깨.x) × 180/π</code></div></div>
-  <div class="row"><div class="lb">부호 규칙</div><div class="vl"><b>양수(+)</b> = 우측 어깨가 좌측보다 더 높음 / <b>음수(−)</b> = 좌측이 더 높음.</div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl">±3° 이내 정상. 3~5° 경미한 비대칭, 5° 초과면 임상적으로 평가 필요. 흉쇄관절·견갑거근·승모근 균형 점검.</div></div>
-  <div class="note tip">💡 <b>Before/After 비교 시</b>: 절댓값보다 변화 추세가 중요. 같은 카메라 위치에서 촬영했어도 0.5~1° 정도의 노이즈는 자연스럽습니다.</div>
+<section id="principle">
+  <h2><span class="ko">측정 원칙 4가지</span></h2>
+  <ul class="l">
+    <li><b>큰 값은 숫자로, 작은 각도는 구간으로.</b> 팔 들기 160°와 150°의 차이는 카메라로 잴 수 있습니다. 어깨 기울기 2°와 3°의 차이는 잴 수 없습니다(자세 인식 모델은 사람을 256×256 크기로 줄여서 보는데, 그 안에서 어깨 폭은 약 40픽셀, 1°는 0.7픽셀입니다).</li>
+    <li><b>촬영 조건을 먼저 맞춘다.</b> 폰이 1° 기울면 기울기 지표도 1° 달라집니다. 그래서 거리·수평·정지가 맞을 때만 찍고, 폰 기울기는 센서로 재서 뺍니다.</li>
+    <li><b>측정 오차를 넘을 때만 말한다.</b> "어깨가 높다", "개선됐다"는 측정 오차를 빼고도 기준을 넘을 때만 표시합니다.</li>
+    <li><b>카메라로 알 수 없는 것은 판정하지 않는다.</b> 옷 위에서의 골반 높이, 척추 만곡, 골반 전방경사는 자동으로 판정하지 않고 트레이너의 촉진·체크리스트로 남깁니다.</li>
+  </ul>
 </section>
 
-<section id="hipTilt">
-  <h2><span class="ko">골반 기울기</span> <span class="tag front">전면</span><span class="tag back">후면</span><span class="nrm">정상 ±3° 이내</span></h2>
-  <div class="src">hipTilt · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">좌·우 골반의 ASIS(<b>전상장골극</b>)를 잇는 직선이 수평선과 이루는 각도. 골반 좌우 높이 차이를 보여줍니다.</div></div>
-  <div class="row"><div class="lb">랜드마크</div><div class="vl">MediaPipe 23번(좌측 hip), 24번(우측 hip).</div></div>
-  <div class="row"><div class="lb">계산식</div><div class="vl"><code>atan2(R골반.y − L골반.y, R골반.x − L골반.x) × 180/π</code></div></div>
-  <div class="row"><div class="lb">부호 규칙</div><div class="vl">+ 우측 골반이 더 높음 / − 좌측이 더 높음.</div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl">정상 ±3° 이내. 1.5° 이상에서 임상 의미가 시작된다는 보고도 있음(Knutson 2005). 한쪽 다리 길이 차이, QL 단축, 천장관절 기능부전 평가.</div></div>
+<section id="capture">
+  <h2><span class="ko">촬영 조건</span></h2>
+  <div class="src">아래 조건을 <b>전부</b> 통과해야 자동 촬영됩니다. 통과하지 못하면 이유를 한 번에 하나씩 화면과 음성으로 안내합니다.</div>
+  <table class="t">
+    <tr><th>조건</th><th>기준</th><th>이유</th></tr>
+    <tr><td><b>거리</b></td><td>몸 크기(뼈 길이로 추정한 키)가 화면 높이의 46~74%. 폰을 세로로 든 경우 약 2~3m. 숙이거나 팔을 든 자세에서도 같은 기준. 누워서 하는 검사는 폰을 가로로 눕히고, 몸이 화면 긴 변의 60~98%</td><td>너무 가까우면 원근·렌즈 왜곡이 커지고, 너무 멀면 사람이 작아집니다. 파란 가이드 박스가 허용 최대 크기, 실루엣이 목표 크기입니다.</td></tr>
+    <tr><td><b>위치</b></td><td>화면 가운데(좌우 ±16% 이내), 필요한 관절이 모두 화면 안</td><td>가장자리일수록 렌즈 왜곡이 큽니다.</td></tr>
+    <tr><td><b>폰 수평</b></td><td>좌우 기울기 ±3° 이내, 앞뒤 숙임 ±12° 이내</td><td>±3° 안의 기울기는 센서 값으로 보정합니다. 그 밖은 촬영을 막습니다.</td></tr>
+    <tr><td><b>정지</b></td><td>최근 프레임에서 관절 이동이 거의 없을 것, 뼈 길이가 프레임마다 흔들리지 않을 것</td><td>움직이는 중에 찍힌 사진은 관절 위치가 번집니다.</td></tr>
+    <tr><td><b>측면 자세</b></td><td>몸이 완전히 옆을 향할 것</td><td>비스듬히 서면 머리 위치 각도가 달라집니다.</td></tr>
+    <tr><td><b>After 촬영</b></td><td>Before와 같은 거리(±12% 안팎)</td><td>거리가 달라지면 같은 자세도 다르게 찍힙니다. Before 골격을 화면에 옅게 겹쳐 보여줍니다.</td></tr>
+  </table>
+  <div class="row"><div class="lb">반복 촬영</div><div class="vl">정면·측면·후면은 <b>자세를 풀었다 다시 서서 3번</b> 찍고 가운데 값(중앙값)을 씁니다. 서는 자세 자체가 매번 조금씩 다르기 때문입니다. 세 번의 방향이 엇갈리면 "뚜렷"으로 판정하지 않습니다.</div></div>
+  <div class="row"><div class="lb">거치</div><div class="vl">촬영 직전 1.5초 동안 폰의 흔들림을 센서로 봅니다. 손에 들고 찍은 사진은 저장되지만 <b>"참고용"</b>으로 표시됩니다.</div></div>
 </section>
 
-<section id="headTilt">
-  <h2><span class="ko">머리 기울기</span> <span class="tag front">전면</span><span class="nrm">정상 ±3° 이내</span></h2>
-  <div class="src">headTilt · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">양쪽 귀 또는 눈선을 잇는 직선의 수평 대비 기울기. 사경(torticollis), SCM 우세, 안구·전정 보상 등을 평가.</div></div>
-  <div class="row"><div class="lb">랜드마크</div><div class="vl">MediaPipe 7번(좌측 귀)·8번(우측 귀) 또는 2번/5번(눈) 사용.</div></div>
-  <div class="row"><div class="lb">부호 규칙</div><div class="vl">+ 우측으로 기울어짐 / − 좌측으로 기울어짐.</div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl">±3° 이내 정상. 한쪽 SCM 단축이 일반적. 관자뼈·어깨선과 연동 분석.</div></div>
+<section id="detect">
+  <h2><span class="ko">인식 방법</span></h2>
+  <div class="row"><div class="lb">모델</div><div class="vl">MediaPipe Pose Landmarker(33개 관절점), 모델 버전 고정. 인식은 기기 안에서 처리됩니다.</div></div>
+  <div class="row"><div class="lb">정지 사진</div><div class="vl">저장되는 사진 한 장을 <b>위치·크기·좌우 반전을 바꾼 8가지</b>로 인식해 관절별 가운데 값을 씁니다. 인식 전마다 추적 상태를 초기화합니다. 그래서 같은 사진은 몇 번을 분석해도 같은 값이 나오고, 촬영 때 값과 "재분석" 값이 같습니다.</div></div>
+  <div class="row"><div class="lb">영상</div><div class="vl">동작 검사는 녹화 전체의 관절 궤적을 분석합니다. 반복 구간을 나눠 <b>반복별 값의 가운데 값</b>을 쓰고, 준비·종료 구간은 평가에서 뺍니다.</div></div>
+  <div class="row"><div class="lb">좌우</div><div class="vl">모든 "왼쪽/오른쪽"은 회원 기준입니다. 정면·후면 검사에서 모델이 앞뒤를 반대로 본 경우 좌우를 바로잡습니다.</div></div>
 </section>
 
-<section id="cva">
-  <h2><span class="ko">CVA (두개척추각)</span> <span class="tag side">측면</span><span class="nrm">정상 ≥ 50°</span></h2>
-  <div class="src">cva · Craniovertebral Angle · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">측면에서 <b>이주(귀)와 7번 경추(C7)를 잇는 선</b>이 수평선과 이루는 각도. <b>거북목/FHP</b>의 표준 임상 지표.</div></div>
-  <div class="row"><div class="lb">랜드마크</div><div class="vl">귀(7 또는 8번)와 어깨 견봉(11 또는 12번) — C7 위치를 견봉에서 추정.</div></div>
-  <div class="row"><div class="lb">계산식</div><div class="vl"><code>atan2(귀.y − C7.y, |귀.x − C7.x|) × 180/π</code></div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl"><b>≥ 50° 정상</b>. 48° 이하에서 임상적 FHP, 44° 이하면 두통·견부통과 강한 연관(Yip 2008). 작을수록 거북목 심함.</div></div>
-  <div class="note">⚠ 좌측면 사진에서만 신뢰 가능. 카메라가 정확히 측면(고객의 어깨선과 수직)일 때 의미 있음.</div>
+<section id="roll">
+  <h2><span class="ko">폰 기울기 보정</span></h2>
+  <div class="row"><div class="lb">방법</div><div class="vl">촬영 순간 폰의 중력 센서로 좌우 기울기(°)를 재고, 관절 좌표를 그만큼 반대로 돌린 뒤 각도를 계산합니다. 사진 위의 수직·수평 기준선도 같은 각도로 그립니다.</div></div>
+  <div class="row"><div class="lb">적용 지표</div><div class="vl">어깨·골반 높이, 몸통 기울기, 머리 위치, 앞으로 숙이기. 팔 들기·다리 올리기·스쿼트는 몸통을 기준으로 재므로 폰 기울기와 무관합니다.</div></div>
+  <div class="row"><div class="lb">센서 없음</div><div class="vl">갤러리 사진, 센서 권한이 없는 기기는 폰 기울기를 알 수 없어 오차 폭을 넓게 잡습니다(뚜렷한 차이만 표시).</div></div>
+  <div class="note tip">촬영 화면 가운데의 점선(다림줄)은 센서가 계산한 실제 수직입니다. 문틀·벽 모서리와 나란하면 정상입니다.</div>
 </section>
 
-<section id="headOffset">
-  <h2><span class="ko">두부 전방 이동</span> <span class="tag side">측면 전용</span><span class="nrm">±30px 이내</span></h2>
-  <div class="src">headOffset · 단위 px</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">측면에서 머리 중심과 어깨 중심 사이의 수평 거리. CVA의 보조 지표(거리 기반).</div></div>
-  <div class="row"><div class="lb">부호 규칙</div><div class="vl">+ 머리가 어깨보다 앞쪽(전방), − 뒤쪽.</div></div>
-  <div class="note danger">⚠ <b>v1.16.0부터 전면 검사에서 표시되지 않음</b> — 전면 사진에서는 깊이 정보가 없어 신뢰도가 낮습니다.</div>
+<section id="metrics">
+  <h2><span class="ko">지표 정의와 기준</span></h2>
+  <div class="src"><span class="g a">숫자</span> 큰 값 · <span class="g b">구간</span> 작은 각도·동작 관찰 · <span class="g m">지정점</span> 트레이너가 점을 맞췄을 때만 · <span class="g c">참고</span> 점수 제외</div>
+  <table class="t">
+    <tr><th>지표</th><th>검사</th><th>재는 것</th><th>기준 (정상 / 주의)</th><th>오차*</th></tr>
+    <tr><td><span class="g a">숫자</span> <b>팔 옆으로 들기</b> (좌·우)</td><td>후면 영상</td><td>몸통 축과 위팔 사이 각. 머리 위 = 180°</td><td>160° 이상 / 140° 이상</td><td>±3°</td></tr>
+    <tr><td><span class="g a">숫자</span> <b>다리 올리기</b> (좌·우)</td><td>누워서 영상</td><td>몸통 축과 다리 사이 각의 최댓값</td><td>70° 이상 / 55° 이상</td><td>±4°</td></tr>
+    <tr><td><span class="g a">숫자</span> <b>앞으로 숙이기</b></td><td>측면 사진</td><td>골반→어깨 선이 수직에서 숙여진 각</td><td>90° 이상 / 70° 이상</td><td>±4°</td></tr>
+    <tr><td><span class="g a">숫자</span> <b>스쿼트 깊이</b></td><td>측면 영상</td><td>최저점의 무릎 굽힘 각</td><td>95° 이상 / 75° 이상</td><td>±5°</td></tr>
+    <tr><td><span class="g b">구간</span> <b>어깨 좌우 높이</b></td><td>정면·후면</td><td>양 어깨선이 수평에서 기운 각</td><td>3° 미만 / 5° 미만</td><td>±1.2°</td></tr>
+    <tr><td><span class="g b">구간</span> <b>몸통 좌우 기울기</b></td><td>정면·후면</td><td>골반 중심→어깨 중심 선이 수직에서 기운 각</td><td>3° 미만 / 6° 미만</td><td>±1.0°</td></tr>
+    <tr><td><span class="g b">구간</span> <b>머리 위치</b></td><td>측면</td><td>어깨→귀 선이 수직에서 앞으로 기운 각 (9° ≈ 2.5cm)</td><td>9° 미만 / 17° 미만</td><td>±3°</td></tr>
+    <tr><td><span class="g b">구간</span> <b>스쿼트 무릎 정렬</b></td><td>후면 영상</td><td>서 있을 때 대비 무릎 간격 변화</td><td>−10% 이상 / −20% 이상</td><td>±4%</td></tr>
+    <tr><td><span class="g b">구간</span> <b>스쿼트 상체 기울기</b></td><td>측면 영상</td><td>상체 기울기 − 정강이 기울기</td><td>20° 이하 / 35° 이하</td><td>±5°</td></tr>
+    <tr><td><span class="g b">구간</span> <b>스쿼트 팔 유지</b></td><td>측면 영상</td><td>최저점의 팔-몸통 각 (180° = 일직선)</td><td>150° 이상 / 135° 이상</td><td>±5°</td></tr>
+    <tr><td><span class="g m">지정점</span> <b>골반 좌우 높이</b></td><td>정면·후면</td><td>트레이너가 맞춘 골반뼈 두 점의 기울기</td><td>3° 미만 / 5° 미만</td><td>±1.5°</td></tr>
+    <tr><td><span class="g c">참고</span> 몸통 전후 기울기 · 스쿼트 골반 하강 · 어깨 으쓱임 · 한발 서기 골반 변화 등</td><td>—</td><td>화면에 값만 표시</td><td>판정·점수 없음</td><td>—</td></tr>
+  </table>
+  <div class="note">* 오차는 한 번 측정의 표준오차 <b>잠정값</b>입니다. 반복 촬영하면 실제 흩어짐에서 다시 계산하고, 1회 촬영·손 촬영·갤러리 사진은 더 넓게 잡습니다. 가동범위 목표는 45세 이상 −5°, 60세 이상 −10° 완화합니다.</div>
+  <div class="note tip">기준값 가운데 팔 들기·다리 올리기는 문헌(AAOS, AMA Guides, Youdas 2005)을 참고했고, 나머지는 <b>자체 참고 기준</b>입니다. 의학적 정상치가 아니라 운동 지도를 위한 스크리닝 기준입니다.</div>
 </section>
 
-<section id="spineAngle">
-  <h2><span class="ko">체간 기울기</span> <span class="tag front">전면</span><span class="tag back">후면</span><span class="tag side">측면</span><span class="nrm">정상 ±5° 이내</span></h2>
-  <div class="src">spineAngle · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">어깨 중점(좌·우 견봉의 중간)과 골반 중점(좌·우 ASIS의 중간)을 잇는 직선이 <b>수직선</b>과 이루는 각도. 몸통 전체의 좌우 또는 앞뒤 기울기.</div></div>
-  <div class="row"><div class="lb">계산식</div><div class="vl"><code>atan2(어깨중점.x − 골반중점.x, 골반중점.y − 어깨중점.y) × 180/π</code></div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl">전면·후면에서는 좌우 기울기, 측면에서는 앞뒤 기울기. 체간 비대칭·보상 패턴의 <b>경향 관찰</b>용 지표(진단 아님).</div></div>
+<section id="judge">
+  <h2><span class="ko">오차를 감안한 판정</span></h2>
+  <div class="row"><div class="lb">방법</div><div class="vl">작은 각도(어깨·골반 높이, 몸통 기울기, 머리 위치)는 <b>측정값에서 오차 폭(표준오차의 1.64배)을 뺀 값</b>이 기준을 넘을 때만 단계가 올라갑니다.</div></div>
+  <div class="row"><div class="lb">예</div><div class="vl">어깨 기울기 3.5° — 반복 촬영(오차 ±0.7°)이면 빼도 2.3°라 "수평 범위". 4.5°면 3.3°로 "조금 높음". 갤러리 사진(오차 ±3°)은 8° 이상이어야 "조금 높음"으로 표시됩니다.</div></div>
+  <div class="row"><div class="lb">왜</div><div class="vl">실제로 3°인 사람을 값 그대로 판정하면 찍을 때마다 절반은 "기울었다", 절반은 "수평"이 나옵니다. 오차를 감안하면 "기울었다"가 나오는 경우가 몇 %로 줄어듭니다.</div></div>
+  <div class="row"><div class="lb">화면</div><div class="vl">막대의 짙은 띠가 오차 범위입니다. 띠 전체가 기준을 넘었을 때만 "주의"·"관리 필요"가 됩니다.</div></div>
 </section>
 
-<section id="shoulderHipAlign">
-  <h2><span class="ko">어깨-골반 편차</span> <span class="tag front">전면</span><span class="tag back">후면</span><span class="nrm">정상 ≤ 3%</span></h2>
-  <div class="src">shoulderHipAlign · 단위 %</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">어깨 중점이 골반 중점에서 좌우로 벗어난 거리를 <b>키 대비 백분율</b>로 표시.</div></div>
-  <div class="row"><div class="lb">계산식</div><div class="vl"><code>|어깨중점.x − 골반중점.x| / 키 × 100</code></div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl">3% 이하 정상. 3~5% 경미, 5% 초과 시 정렬 이상 경향. 가슴-골반 라인이 완전히 정렬되지 않은 정도 (앱 내부 참고 지표).</div></div>
+<section id="change">
+  <h2><span class="ko">전후 변화 판정</span></h2>
+  <div class="row"><div class="lb">방법</div><div class="vl">Before와 After의 차이가 <b>최소검출변화 = 1.96 × √(Before 오차² + After 오차²)</b> 보다 클 때만 "개선"·"악화"로 표시하고, 그 안이면 "변화 없음"입니다.</div></div>
+  <div class="row"><div class="lb">예</div><div class="vl">다리 올리기: 오차 ±4°끼리면 약 11° 이상 달라져야 "개선". 어깨 기울기(반복 촬영): 약 2° 이상.</div></div>
+  <div class="row"><div class="lb">점수 비교</div><div class="vl">Before·After <b>양쪽에 모두 있는 항목</b>으로만 점수를 비교합니다. 오차를 넘는 변화가 하나도 없으면 점수 차이도 "변화 없음"으로 표시합니다.</div></div>
 </section>
 
-<section id="kneeAlign">
-  <h2><span class="ko">무릎/골반 비율</span> <span class="tag front">전면</span><span class="nrm">정상 85~115%</span></h2>
-  <div class="src">kneeAlign · 단위 %</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">OHS 자세에서 양쪽 무릎 사이 거리와 양쪽 골반(ASIS) 사이 거리의 <b>비율</b>. 무릎 collapse(외반)/외측 이탈 평가.</div></div>
-  <div class="row"><div class="lb">계산식</div><div class="vl"><code>|R무릎.x − L무릎.x| / |R골반.x − L골반.x| × 100</code></div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl"><b>100%</b> = 무릎과 골반 폭이 동일 (이상적). <b>&lt; 85%</b> = 무릎 collapse(외반·valgus, 둔근 약화). <b>&gt; 115%</b> = 무릎 외측 이탈(varus). OHS 분석의 핵심 지표.</div></div>
+<section id="score">
+  <h2><span class="ko">점수</span></h2>
+  <div class="row"><div class="lb">구성</div><div class="vl">항목별 점수(25~100)를 가중 평균합니다. 숫자 지표의 비중이 크고(팔 들기·다리 올리기 각 10, 숙이기·스쿼트 깊이 각 8), 구간 지표는 작습니다(3~5).</div></div>
+  <div class="row"><div class="lb">항목 점수</div><div class="vl">기준 안이면 100, 기준과 주의선 사이에서 100→70, 그 밖에서 25까지 <b>완만하게</b> 내려갑니다. 기준선 근처에서 점수가 급락하지 않습니다.</div></div>
+  <div class="row"><div class="lb">세 영역</div><div class="vl">자세 정렬 · 유연성·가동범위 · 동작(스쿼트). 참고 관찰과 체크리스트는 점수에 넣지 않고 소견으로만 보여줍니다.</div></div>
+  <div class="row"><div class="lb">소견·운동</div><div class="vl">자동 소견, 근육 맵, 운동 플랜은 점수에 들어가는 지표와 트레이너가 확정한 체크리스트에서만 나옵니다.</div></div>
 </section>
 
-<section id="slrAngle">
-  <h2><span class="ko">SLR 각도</span> <span class="tag side">누워서</span><span class="nrm">정상 70~85°</span></h2>
-  <div class="src">slrAngle · Straight Leg Raise · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">누운 상태(supine)에서 한쪽 다리를 곧게 들어올렸을 때, <b>고관절-발목 직선과 바닥(수평선)</b> 사이 각도. 햄스트링 유연성의 직접 지표.</div></div>
-  <div class="row"><div class="lb">계산식</div><div class="vl"><code>atan2(|발목.y − 골반.y|, |발목.x − 골반.x|) × 180/π</code></div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl"><b>70~85°</b> 정상 / <b>&lt; 70°</b> 햄스트링 단축 (좌골신경 긴장 동반 가능, Lasègue 양성 시 신경학적 평가) / <b>&gt; 85°</b> 과가동 또는 골반 후방경사 보상.</div></div>
-  <div class="note">📱 휴대폰을 <b>가로</b>로 돌려 촬영해야 다리 전체 프레임이 들어옵니다.</div>
+<section id="grade">
+  <h2><span class="ko">촬영 신뢰도</span></h2>
+  <table class="t">
+    <tr><th>등급</th><th>조건</th><th>결과 처리</th></tr>
+    <tr><td><b style="color:#1d6fd6">정밀</b></td><td>거치 + 폰 수평 확인 + 촬영 조건 통과 + (정면·측면·후면은) 3회 반복</td><td>오차 폭이 가장 좁음</td></tr>
+    <tr><td><b style="color:#475569">보통</b></td><td>1회 촬영, 거치 여부 미확인, 녹화 시작 때 조건 미충족 등</td><td>작은 각도의 오차 폭 1.5배</td></tr>
+    <tr><td><b style="color:#b45309">참고용</b></td><td>갤러리 사진, 손에 들고 촬영, 센서 없음, 조건 미충족, 예전 기록</td><td>수평·수직 기준 지표의 오차 폭을 크게 넓힘 — 뚜렷한 차이만 표시</td></tr>
+  </table>
 </section>
 
-<section id="trunkFlex">
-  <h2><span class="ko">전굴 ROM</span> <span class="tag side">좌측면</span><span class="nrm">정상 ≥ 70°</span></h2>
-  <div class="src">trunkFlex · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">서서 전굴(forward bending)했을 때 척추 라인(어깨 중점-골반 중점)이 <b>수직선</b>에서 얼마나 굽혀졌는지. 0°=직립, 90°=완전 수평.</div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl"><b>70° 이상</b> 양호 / 45~70° 보통 / &lt; 45° 제한(햄스트링 단축, 흉/요추 가동성 저하).</div></div>
+<section id="dropped">
+  <h2><span class="ko">재지 않는 것</span></h2>
+  <table class="t">
+    <tr><th>항목</th><th>이유</th></tr>
+    <tr><td><b>골반 높이 자동 판정</b></td><td>모델의 골반점은 옷 위에서 추정한 고관절 중심이라 사진을 조금만 바꿔도 2~4° 달라졌습니다. 트레이너가 점을 직접 맞췄을 때만 표시합니다.</td></tr>
+    <tr><td><b>머리 좌우 기울기</b></td><td>두 눈 사이는 모델 기준 약 7픽셀이라 1픽셀 흔들림이 8°입니다.</td></tr>
+    <tr><td><b>어깨 말림, 몸통 대칭 지수(POTSI/ATSI), 어깨-골반 정렬</b></td><td>다른 지표(몸통 기울기, 어깨·골반 높이)를 다시 조합한 값이거나 실제로는 다른 것을 재고 있었습니다.</td></tr>
+    <tr><td><b>O다리·X다리 자동 판정(무릎폭 비율)</b></td><td>발을 벌리고 선 정도에 좌우되는 값입니다. 트레이너 체크리스트로 남깁니다.</td></tr>
+    <tr><td><b>mm 환산값</b></td><td>키로 환산한 길이는 오차가 측정하려는 차이보다 큽니다.</td></tr>
+    <tr><td><b>척추 만곡, 골반 전방경사, 회전</b></td><td>2D 카메라 한 대로는 잴 수 없습니다.</td></tr>
+  </table>
 </section>
 
-<section id="qAngle">
-  <h2><span class="ko">Q-angle (좌·우)</span> <span class="tag front">전면</span><span class="nrm">남 13°·여 18° 부근</span></h2>
-  <div class="src">qAngleL, qAngleR · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl"><b>ASIS(전상장골극) → 슬개골 중심</b> 선과 <b>경골조면 → 슬개골 중심</b> 선이 이루는 각도. 무릎 정렬과 슬개대퇴 스트레스 지표.</div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl">남성 평균 약 13°, 여성 평균 약 18°. <b>큰 값</b> = 무릎 외반(genu valgum) 위험, 슬개대퇴 통증증후군 연관.</div></div>
-  <div class="note tip">v1.16에서 좌·우 평균값으로 통합 검토 중 (회의 안건)</div>
-</section>
-
-<section id="thoracicKyphosis">
-  <h2><span class="ko">흉추 전경사</span> <span class="tag side">측면</span><span class="nrm">정상 ≤ 5°</span></h2>
-  <div class="src">thoracicKyphosis · 단위 °</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">측면에서 흉추 상부(C7~T7 추정선)가 <b>전방으로 기울어진 각도</b>. round shoulder, hyperkyphosis 평가.</div></div>
-  <div class="row"><div class="lb">한계</div><div class="vl">사진 기반 추정값 — 실제 X-ray 측정(Cobb angle)과 차이가 있습니다. 추세 비교용으로 사용.</div></div>
-</section>
-
-<section id="plumbline">
-  <h2><span class="ko">플럼라인 편차</span> <span class="tag side">좌측면</span><span class="nrm">정상 ±25~30px</span></h2>
-  <div class="src">devEar · devShoulder · devHip · devKnee · 단위 px</div>
-  <div class="row"><div class="lb">측정 의미</div><div class="vl">측면 사진에서 <b>발목을 지나는 수직 플럼라인</b>을 그어 각 부위(귀·어깨·대전자·무릎)가 그 선에서 얼마나 벗어났는지 측정.</div></div>
-  <div class="row"><div class="lb">정상 범위</div><div class="vl">귀 ±30px / 어깨 ±25px / 대전자 ±25px / 무릎 ±25px (사진 해상도에 따라 비율로 환산).</div></div>
-  <div class="row"><div class="lb">부호 규칙</div><div class="vl">+ 부위가 <b>앞쪽으로</b> 이탈, − 뒤쪽으로 이탈.</div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl">이상적 자세에서 귀-어깨-대전자-무릎-발목이 한 직선 위에 정렬됨(Kendall 표준자세). 각 부위의 편차로 자세 패턴 진단:<br>· 귀+ : FHP / 어깨+ : round shoulder / 대전자+ : sway-back / 무릎+ : hyperextension.</div></div>
-</section>
-
-<section id="potsi">
-  <h2><span class="ko">POTSI / ATSI 대칭 지수</span> <span class="tag front">전면</span><span class="tag back">후면</span><span class="nrm">정상 ≤ 27</span></h2>
-  <div class="src">potsi (후면) · atsi (전면) · 단위 없음 (지수)</div>
-  <div class="row"><div class="lb">출처</div><div class="vl"><b>POTSI</b>: Suzuki et al. 1999 — Posterior Trunk Symmetry Index for scoliosis screening.</div></div>
-  <div class="row"><div class="lb">계산</div><div class="vl">3개 좌우쌍(어깨·견갑하각·골반 — 후면 / 어깨·골반·무릎 — 전면)의 좌우 차이를 합산해 백분율로 환산한 종합 지수.</div></div>
-  <div class="row"><div class="lb">해석</div><div class="vl"><b>≤ 27 정상</b> / 27~50 비대칭 경향 / &gt; 50 뚜렷한 비대칭(의료기관 정밀검사 권장). 0=완전 대칭. ※ 앱 산식은 원저 POTSI 6요소의 간이 3요소 버전 — 측만증 진단 지표가 아님.</div></div>
-</section>
-
-<section id="tilt-impact">
-  <h2><span class="ko">📐 카메라 기울기와 정확도</span></h2>
-  <div class="row"><div class="lb">영향</div><div class="vl">카메라가 <b>1°만 기울어도</b> 측정값에 1° 이상의 오차가 생길 수 있습니다. 같은 자세를 Before/After로 찍어도 카메라 기울기가 다르면 값 차이가 발생합니다.</div></div>
-  <div class="row"><div class="lb">대책</div><div class="vl"><b>1)</b> 휴대폰 수평계(Device Level) 사용 — iOS 기본 측정 앱 또는 Android 보조 앱<br><b>2)</b> 가능한 <b>삼각대</b> 사용 — Before와 After 동일 위치 고정<br><b>3)</b> 같은 거리·같은 높이에서 촬영<br><b>4)</b> 격자 오버레이 ON — 화면 격자선으로 수평 확인</div></div>
-  <div class="note tip">앱에서 결과지 하단의 노란 안내 박스는 같은 메시지를 표시합니다.</div>
-</section>
-
-<section id="limits-2d">
-  <h2><span class="ko">⚠️ 2D 측정의 한계와 지표 성격</span></h2>
-  <div class="row"><div class="lb">측정 방식</div><div class="vl">2D 단일 카메라와 AI 자세 추정(MediaPipe 33-point 랜드마크) 기반 <b>추정치</b>입니다. 랜드마크는 관절 중심 추정값으로, 촉진 가능한 골성 지표(ASIS·C7·견봉돌기)와 다릅니다.</div></div>
-  <div class="row"><div class="lb">측정 불가</div><div class="vl">척추 만곡(흉추후만 Cobb각·측만), 골반 전방경사(APT), 축 회전(어깨·골반 회전)은 2D 단일 카메라로 정확히 측정할 수 없어 <b>정렬 경향 지표(proxy)</b>로만 표시합니다.</div></div>
-  <div class="row"><div class="lb">오차 범위</div><div class="vl">마커리스 단일 카메라 방식의 관절각 오차는 통상 <b>약 ±5~10°</b>입니다 (촬영 각도·조명·복장 영향). Before/After 비교는 반드시 동일 조건에서 촬영하세요.</div></div>
-  <div class="row"><div class="lb">지표 성격</div><div class="vl">정상범위는 공개 문헌을 참고한 <b>스크리닝 기준</b>이며 의학적 정상치 판정이 아닙니다. 통증·저림·기능 이상이 있으면 의료기관 상담을 권장합니다.</div></div>
-  <div class="note tip">v1.17에서 CVA·Q-angle·무릎/골반 비율·픽셀 단위 지표는 2D 랜드마크로 정확 측정이 불가해 제거되었습니다. 이 문서의 해당 섹션은 이력 참고용입니다. 최신 지표·정상범위는 앱 내 'ROM·정렬 정상범위 게이지'를 참조하세요.</div>
+<section id="status">
+  <h2><span class="ko">검증 상태와 한계</span></h2>
+  <div class="row"><div class="lb">자동 검증</div><div class="vl">배포 전 자동 테스트로 확인합니다: 같은 사진 = 같은 값, 좌우 반전하면 부호만 반대(차이 0.5° 이내), 화면 비율·크기·위치를 바꿔도 같은 각도, 폰을 2° 기울여 찍어도 수평 촬영과 같은 값(차이 0.6° 이내), 움직이거나 폰이 기울면 촬영 차단, 저장·복원·재분석 후 같은 값.</div></div>
+  <div class="row"><div class="lb">아직 없는 것</div><div class="vl"><b>실제 회원을 같은 날 두 번 측정한 재현성 수치.</b> 위 표의 오차는 잠정값이며, 현장 측정으로 확정해 이 페이지에 공개할 예정입니다. 거치 판정 기준도 실기기 측정으로 조정합니다.</div></div>
+  <div class="row"><div class="lb">성격</div><div class="vl">운동·자세 관리를 위한 참고용 스크리닝이며 의료 진단이 아닙니다. 통증·저림·기능 이상이 있으면 의료기관 상담을 권장합니다.</div></div>
 </section>
 
 <section id="references">
-  <h2><span class="ko">📚 참고 문헌 (정상범위 근거)</span></h2>
-  <div class="row"><div class="lb">자세 정렬</div><div class="vl">Kendall FP et al., <i>Muscles: Testing and Function with Posture and Pain</i>, 5th ed., 2005 · Ferreira EAG et al., SAPO photogrammetric protocol, 2010 · McEvoy &amp; Grimmer 2005 · Singla &amp; Veqar 2017</div></div>
-  <div class="row"><div class="lb">관절가동범위</div><div class="vl">AAOS, <i>Joint Motion: Method of Measuring and Recording</i>, 1965 · AMA <i>Guides to the Evaluation of Permanent Impairment</i>, 5th ed., 2001 · Barnes CJ et al. 2001 (연령·성별 어깨 ROM) · Gill TK et al. 2020 (어깨 ROM 체계적 문헌고찰)</div></div>
-  <div class="row"><div class="lb">햄스트링·SLR</div><div class="vl">Youdas JW et al., <i>JOSPT</i> 2005 (연령·성별 햄스트링 길이) · Magee DJ, <i>Orthopedic Physical Assessment</i></div></div>
-  <div class="row"><div class="lb">체간 대칭</div><div class="vl">Suzuki N et al. 1999 (POTSI) · Inami K et al. 1999 (POTSI 정상치) · Stoliński Ł et al. 2012·2017 (ATSI)</div></div>
-  <div class="row"><div class="lb">두부 전방 자세</div><div class="vl">Yip CHT, Chiu TTW, Poon ATK, <i>Manual Therapy</i> 2008 (CVA와 경부통) · Raine &amp; Twomey 1997 · Salahzadeh Z et al. 2014</div></div>
-  <div class="row"><div class="lb">동작 스크리닝</div><div class="vl">Clark MA et al., <i>NASM Essentials of Corrective Exercise Training</i> (OHS 보상 패턴) · Noyes FR et al. 2005 (드롭점프 무릎 정렬) · Munro, Herrington &amp; Carolan 2012 (FPPA) · Fry AC et al. 2003 (스쿼트 체간 각도) · Youdas JW et al. 2007 (단하지 기립 골반 하강)</div></div>
+  <h2><span class="ko">📚 참고 문헌</span></h2>
+  <div class="row"><div class="lb">관절가동범위</div><div class="vl">AAOS, <i>Joint Motion: Method of Measuring and Recording</i>, 1965 · AMA <i>Guides to the Evaluation of Permanent Impairment</i>, 5th ed., 2001 · Barnes CJ et al. 2001 (연령·성별 어깨 가동범위)</div></div>
+  <div class="row"><div class="lb">햄스트링</div><div class="vl">Youdas JW et al., <i>JOSPT</i> 2005 (연령·성별 햄스트링 길이)</div></div>
+  <div class="row"><div class="lb">자세 정렬</div><div class="vl">Kendall FP et al., <i>Muscles: Testing and Function with Posture and Pain</i>, 5th ed., 2005 (수직 기준선 개념)</div></div>
+  <div class="row"><div class="lb">동작 스크리닝</div><div class="vl">Clark MA et al., <i>NASM Essentials of Corrective Exercise Training</i> (오버헤드 스쿼트 관찰 항목)</div></div>
+  <div class="row"><div class="lb">측정 오차</div><div class="vl">최소검출변화(MDC) = 1.96 × √2 × 표준오차 — Weir JP, <i>J Strength Cond Res</i> 2005</div></div>
 </section>
 
 <div class="foot">
-  <b>NationalGym 바디스캔 측정 방법론</b> · v1.29.0<br>
-  · MediaPipe Pose Landmarker (33-point) 기반 2D 측정. 일부 값은 견봉·이주 보정으로 후처리됨<br>
-  · 임상적 진단이 아닌 <b>스크리닝/비교</b> 목적. 의학적 결정은 전문 의료진 평가 필수<br>
-  · 정상범위 출처는 위 '참고 문헌' 섹션 참조
+  <b>NationalGym 바디스캔 측정 방법·근거</b> · v3.0.0-beta<br>
+  · 지표 정의와 기준은 앱의 측정 코어(core/measure.js) 한 곳에서 관리하며, 화면·PDF·AI 입력이 모두 같은 판정을 씁니다<br>
+  · 진단이 아닌 <b>스크리닝·비교</b> 목적입니다
 </div>
 
 </div>
