@@ -6,7 +6,7 @@ const { launch } = require('./harness.js');
 async function withApp(fn, opt) { const h = await launch(opt); try { const r = await fn(h.page, h); assert.deepEqual(h.errors, [], '페이지 오류'); return r; } finally { await h.close(); } }
 const HELPERS = () => {
   window.__load = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
-  window.__frame = (img, p) => { p = p || {}; const W = 720, H = 1280, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+  window.__frame = (img, p) => { p = p || {}; const W = p.W || 720, H = p.H || 1280, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
     x.fillStyle = '#d9d6d0'; x.fillRect(0, 0, W, H); const s = Math.min(W / img.width, H / img.height) * (p.scale || 0.8);
     x.translate(W / 2, H / 2); x.rotate((p.rot || 0) * Math.PI / 180); x.drawImage(img, -img.width * s / 2, -img.height * s / 2, img.width * s, img.height * s); return c; };
   window.__wait = (tid, slot, ms) => new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { const s = SHOTS[tid] && SHOTS[tid][slot]; if (s && s.pose && s.canvas) { clearInterval(iv); res(); } else if (Date.now() - t0 > (ms || 60000)) { clearInterval(iv); rej(new Error('시간 초과 ' + tid + slot)); } }, 80); });
@@ -44,14 +44,58 @@ exports['전후 점수 비교: 측정 오차 안의 차이는 점수를 바꾸�
     const far = run([{ shoulderTilt: -1.2, spineAngle: -0.3 }, { shoulderTilt: -0.8, spineAngle: -0.5 }, { shoulderTilt: -1.5, spineAngle: -0.1 }]);  // 4.4° 차이 — 오차 밖
     const worse = run([{ shoulderTilt: -9.2, spineAngle: -0.3 }, { shoulderTilt: -8.8, spineAngle: -0.5 }, { shoulderTilt: -9.5, spineAngle: -0.1 }]);
     showPhase('result'); renderResult();
-    return { near, far, worse, hero: document.getElementById('rsHero').innerText.replace(/\s+/g, ' ') };
+    const hero = document.getElementById('rsHero').innerText.replace(/\s+/g, ' ');
+    // 지표 단위 짝 맞춤: 골반 높이는 '양쪽 점을 직접 지정한 사진'에서만 나온다. Before 는 정면·후면 둘 다, After 는 정면만 지정하면
+    // 후면 Before 의 골반 값이 After 에 짝 없이 섞여 들어가면 안 된다(예전: Before = 정면·후면 평균, After = 정면만).
+    await __upload('post', 'B', __frame(img)); await __upload('post', 'A', __frame(img));
+    const mark = (tid, slot, dy) => { const s = SHOTS[tid][slot]; s.pose[23].y += dy; s.editedIdx = [23, 24]; savePose(tid, slot, true); };
+    mark('ant', 'B', 0.012); mark('post', 'B', -0.02); mark('ant', 'A', 0.004);
+    const ps = pairedScores(), info = (m, k) => m._info[k] ? m._info[k].tests.slice() : null;
+    const pairing = { hipTestsB: info(ps.mapB, 'hipTilt'), hipTestsA: info(ps.mapA, 'hipTilt'), shTestsB: info(ps.mapB, 'shoulderTilt'), shTestsA: info(ps.mapA, 'shoulderTilt'),
+      hipB: ps.mapB.hipTilt, antHipB: shotMetrics('ant', 'B').hipTilt, postHipB: shotMetrics('post', 'B').hipTilt, postHipA: shotMetrics('post', 'A').hipTilt, fullHipTestsB: info(ps.aggB, 'hipTilt') };
+    // 세션 기록(실제 화면을 그려서 확인): 목록의 "앞 → 뒤"와 그래프의 '그날 전후' 선은 같은 점수(같은 항목끼리),
+    // 그래프의 Before 선은 모든 세션에서 전체 항목 점수(서로 다른 뜻의 점수를 한 선으로 잇지 않는다)
+    const sess = [{ id: 1, date: '2026-01-01', scoreVer: 3, scoreB: 72, scoreA: 90, pairB: 78, pairA: 85, pairN: 2 },   // After 는 일부 검사만
+      { id: 2, date: '2026-01-08', scoreVer: 3, scoreB: 80, scoreA: null, pairB: null, pairA: null, pairN: 0 },          // After 없음
+      { id: 3, date: '2026-01-15', scoreVer: 3, scoreB: 70, scoreA: 88 },                                                // 같은 항목 점수가 없는 예전 저장분(v3.0.0·3.0.1)
+      { id: 4, date: '2026-01-22', scoreVer: 3, scoreB: 64, scoreA: 91, pairB: null, pairA: null, pairN: 0 },            // After 는 있지만 비교할 항목이 없음
+      { id: 5, date: '2026-01-29', scoreVer: 3, scoreB: null, scoreA: null, pairN: 0 },                                  // 점수 없음 → 선을 끊는다
+      { id: 6, date: '2026-02-05', scoreVer: 3, scoreB: 75, scoreA: 80, pairB: 75, pairA: 83, pairN: 4 }];
+    if (!document.getElementById('sessionHistoryContent')) { const d = document.createElement('div'); d.id = 'sessionHistoryContent'; document.body.appendChild(d); }
+    document.getElementById('cName').value = '홍길동'; const ls0 = listSessionsByName; listSessionsByName = async () => sess.map(s => ({ ...s }));
+    const P = CanvasRenderingContext2D.prototype, o = { arc: P.arc, moveTo: P.moveTo, lineTo: P.lineTo }, arcs = [], path = [], on = c => c.canvas && c.canvas.id === 'trendChart';
+    P.arc = function (x, y, r) { if (on(this)) arcs.push({ y, r }); return o.arc.apply(this, arguments); };
+    P.moveTo = function (x, y) { if (on(this)) path.push({ t: 'M', x, y, col: String(this.strokeStyle) }); return o.moveTo.apply(this, arguments); };
+    P.lineTo = function (x, y) { if (on(this)) path.push({ t: 'L', x, y, col: String(this.strokeStyle) }); return o.lineTo.apply(this, arguments); };
+    try { await renderSessionHistory(); } finally { Object.assign(P, o); listSessionsByName = ls0; }
+    const toScore = y => Math.round((20 + 134 - y) / 134 * 100); // 그래프 영역: 위 여백 20, 높이 180 − 20 − 26
+    const blue = path.filter(q => q.col === '#1d6fd6'), orange = path.filter(q => q.col === '#ea580c');
+    const chart = { list: [...document.querySelectorAll('#sessionHistoryContent .sess-row')].map(r => [...r.querySelectorAll('.sess-score')].map(e => e.textContent.trim())),
+      rows: sess.map(s => { const x = sessScores(s); return [x.b, x.a]; }), before: arcs.filter(a => a.r === 4).map(a => toScore(a.y)), after: arcs.filter(a => a.r === 5).map(a => toScore(a.y)), pairStart: arcs.filter(a => a.r === 3).map(a => toScore(a.y)),
+      beforeLine: orange.map(q => q.t).join(''), beforeLineScores: orange.map(q => toScore(q.y)), dayLines: blue.map(q => q.t).join(''), dayVertical: blue.every((q, i) => i % 2 === 0 || q.x === blue[i - 1].x), dayScores: blue.map(q => toScore(q.y)) };
+    return { near, far, worse, hero, pairing, chart };    return { near, far, worse, hero, pairing, chart };
   });
   assert.equal(r.near.lvB, 'warn', 'Before는 "조금 높음"이어야 이 검사가 의미 있다');
   assert.equal(r.near.chg.verdict, 'same'); assert.equal(r.near.sig, false); assert.equal(r.near.d, 0, '오차 안의 차이가 점수 차이로 나오면 안 된다'); assert.equal(r.near.cls, 'same'); assert.match(r.near.txt, /변화 없음/);
   assert.equal(r.far.chg.verdict, 'better'); assert.equal(r.far.sig, true); assert.ok(r.far.d > 0 && r.far.cls === 'up', JSON.stringify(r.far)); assert.match(r.far.txt, /개선/);
   assert.equal(r.worse.chg.verdict, 'worse'); assert.ok(r.worse.d < 0 && r.worse.cls === 'down', JSON.stringify(r.worse)); assert.match(r.worse.txt, /하락/);
   assert.match(r.hero, /하락/, '결과 화면도 같은 문구');
-  return `오차 안: ${r.near.txt} / 개선: ${r.far.txt}`;
+  // 지표까지 짝을 맞춘다
+  const pg = r.pairing;
+  assert.equal(typeof pg.postHipB, 'number'); assert.equal(pg.postHipA, undefined, 'After 후면에는 골반 점을 지정하지 않았다');
+  assert.deepEqual(pg.fullHipTestsB, ['ant', 'post'], 'Before 전체 집계에는 정면·후면 골반이 모두 들어가야 의미 있는 검사');
+  assert.deepEqual(pg.hipTestsB, ['ant'], '전후 비교의 Before 골반 높이에 After 짝이 없는 후면 값이 섞임'); assert.deepEqual(pg.hipTestsA, ['ant']);
+  assert.ok(Math.abs(pg.hipB - pg.antHipB) < 1e-9 && Math.abs(pg.antHipB - pg.postHipB) > 1, `전후 비교의 Before 골반 = 정면 값 그대로: ${pg.hipB} / 정면 ${pg.antHipB} / 후면 ${pg.postHipB}`);
+  assert.deepEqual(pg.shTestsB, ['ant', 'post'], '양쪽에 다 있는 지표는 두 검사 모두 반영'); assert.deepEqual(pg.shTestsA, ['ant', 'post']);
+  // 세션 목록(최신이 위)과 추이 그래프
+  const ch = r.chart, txt = v => v === null ? '—' : String(v);
+  assert.deepEqual(ch.rows, [[78, 85], [80, null], [70, 88], [64, null], [null, null], [75, 83]], '세션별 전후 점수');
+  assert.deepEqual(ch.list, ch.rows.slice().reverse().map(x => x.map(txt)), '화면의 세션 목록 = 같은 항목끼리의 전후 점수(없으면 전체 항목 점수)');
+  assert.deepEqual(ch.before, [72, 80, 70, 64, 75], '그래프의 Before 점은 모든 세션에서 전체 항목 점수(같은 항목 점수와 섞어 잇지 않는다)');
+  assert.equal(ch.beforeLine, 'MLLLM', 'Before 선: 점수가 있는 세션끼리만 잇고, 없는 세션에서 끊는다'); assert.deepEqual(ch.beforeLineScores, [72, 80, 70, 64, 75], 'Before 선도 전체 항목 점수를 잇는다');
+  assert.deepEqual(ch.after, [85, 88, 83], '그날 전후의 After 점(비교할 항목이 없는 세션은 그리지 않는다)'); assert.deepEqual(ch.pairStart, [78, 70, 75], '그날 전후의 시작점 = 같은 항목끼리의 Before');
+  assert.equal(ch.dayLines, 'MLMLML', '그날 전후는 세션마다 따로 세운 선(세션끼리 잇지 않는다)'); assert.ok(ch.dayVertical, '세로선이어야 한다'); assert.deepEqual(ch.dayScores, [78, 85, 70, 88, 75, 83], '목록의 "앞 → 뒤"와 같은 숫자');
+  return `오차 안: ${r.near.txt} / 개선: ${r.far.txt} / 골반 높이는 정면끼리만 비교 / 세션 목록 = 그래프의 그날 전후`;
 });
 
 exports['예전 버전이 저장한 기록: 좌표·동작 분석을 읽되 참고용으로 표시하고, 지표 정의가 다른 값은 섞지 않는다'] = () => withApp(async page => {
@@ -68,19 +112,61 @@ exports['예전 버전이 저장한 기록: 좌표·동작 분석을 읽되 참�
     // v3.0.0 이 저장한 동작 분석(값은 있지만 계산 방식이 예전 세대) — 이것도 지금 지표로 쓰면 안 된다
     await idbSet(LS + '_img_sh_flex_r_B', url); localStorage.setItem(LS + '_pose_sh_flex_r_B', JSON.stringify({ v: 3, edited: false, lm, meta: { v: 3, src: 'video', roll: 0, mounted: true, gateOk: true } }));
     localStorage.setItem(LS + '_motion_sh_flex_r_B', JSON.stringify({ v: 3, dur: 9, n: 200, reps: 3, values: { shoulderAbductionR: 171 }, metrics: [{ key: 'shoulderAbductionR', label: '팔 옆으로 들기 최대각', val: '171', unit: '°', level: 'ok', tier: 'A' }], events: [], summary: '' }));
-    for (const tid of ['ant', 'post', 'sh_flex_l', 'sh_flex_r']) { loadImg(tid, 'B', url, true); await __wait(tid, 'B', 20000); }
+    // v3.0.0·3.0.1 이 저장한 정면 3회 촬영 기록: 좌표는 원본에서 쟀지만 사진은 720px 축소본으로 저장돼 있다('그대로 저장' 표시가 없다)
+    const liveMeta = { v: 3, src: 'live', roll: 0.4, pitch: 1, mounted: true, gateOk: true, nRep: 3, auto: true, reps: [{ m: { shoulderTilt: 0.4, spineAngle: 0.1 } }, { m: { shoulderTilt: 0.5, spineAngle: 0.2 } }, { m: { shoulderTilt: 0.6, spineAngle: 0.3 } }] };
+    await idbSet(LS + '_img_ant_A', url); localStorage.setItem(LS + '_pose_ant_A', JSON.stringify({ v: 3, edited: false, lm, meta: liveMeta, ed: [] }));
+    // v3.0.2 가 표시 없이 '그대로' 저장한 사진: 폭이 720px 보다 크면 축소본일 수 없다
+    const big = __frame(await __load('/_cache/img/front.jpg'), { W: 900, H: 1600 }), bigUrl = big.toDataURL('image/jpeg', .9);
+    const dBig = await detectStill(big, 'post'); const lmBig = dBig.landmarks.map(p => ({ x: +p.x.toFixed(5), y: +p.y.toFixed(5), z: 0, visibility: +p.visibility.toFixed(2) }));
+    await idbSet(LS + '_img_post_A', bigUrl); localStorage.setItem(LS + '_pose_post_A', JSON.stringify({ v: 3, edited: false, lm: lmBig, meta: liveMeta, ed: [] }));
+    for (const [tid, slot, u] of [['ant', 'B', url], ['post', 'B', url], ['sh_flex_l', 'B', url], ['sh_flex_r', 'B', url], ['ant', 'A', url], ['post', 'A', bigUrl]]) { loadImg(tid, slot, u, true); await __wait(tid, slot, 20000); }
     await new Promise(r => setTimeout(r, 500));
     const g = tid => shotGrade(tid, 'B'), m = shotMetrics('sh_flex_l', 'B');
-    return { ant: { meta: SHOTS.ant.B.meta, g: g('ant'), edited: SHOTS.ant.B.poseEdited }, post: { meta: SHOTS.post.B.meta, g: g('post'), edited: SHOTS.post.B.poseEdited, hip: hipMarked(SHOTS.post.B), hasHip: 'hipTilt' in shotMetrics('post', 'B') },
+    // 예전 저장본에서 '재분석' 버튼을 누른다(축소본 → 등급·안내에 반영 / 그대로 저장된 사진 → 정밀 유지)
+    const reanalyze = async (tid, slot) => { const s = SHOTS[tid][slot], g0 = shotGrade(tid, slot), flag0 = { reduced: !!s.meta.reduced, img: s.meta.img || null };
+      s.meta.eng = null; [...document.querySelectorAll(`#zone_${tid}_${slot} .photo-retake`)].find(b => /재분석/.test(b.textContent)).click();
+      await new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { if (s.meta && s.meta.eng) { clearInterval(iv); res(); } else if (Date.now() - t0 > 30000) { clearInterval(iv); rej(new Error('재분석 시간 초과 ' + tid + slot)); } }, 100); });
+      return { g0, flag0, g1: shotGrade(tid, slot), re: s.meta.reanalyzed || null, w: s.canvas.width }; };
+    // 복원 직후 화면(다시 그리라고 따로 부르지 않는다): 사진 칸의 등급 표시와 즉시 분석 안내도 '예전 방식 영상'을 반영해야 한다
+    const oldVid = { g: g('sh_flex_r'), line: shotGradeLine('sh_flex_r', 'B'), att: _attemptText('sh_flex_r', 'B', 'shoulderAbductionR'), reduced: !!SHOTS.sh_flex_r.B.meta.reduced, hint: (document.getElementById('la_sh_flex_r') || {}).innerText || '',
+      badge: (document.getElementById('tcb_sh_flex_r_B') || {}).textContent || '', laGrade: ((document.querySelector('#la_sh_flex_r .la-grade') || {}).innerText || '') };
+    const small = await reanalyze('ant', 'A'), wide = await reanalyze('post', 'A');
+    // 여기까지의 결과를 먼저 모은다(아래에서 초기화까지 돌린다)
+    const out = { oldVid, small, wide, ant: { meta: SHOTS.ant.B.meta, g: g('ant'), edited: SHOTS.ant.B.poseEdited }, post: { meta: SHOTS.post.B.meta, g: g('post'), edited: SHOTS.post.B.poseEdited, hip: hipMarked(SHOTS.post.B), hasHip: 'hipTilt' in shotMetrics('post', 'B') },
       v3: { v: shotMetrics('sh_flex_r', 'B').shoulderAbductionR, panel: (document.getElementById('mp_sh_flex_r_B') || {}).innerText, u: shotUncert('sh_flex_r', 'B', 'shoulderAbductionR') },
       sh: { v: m.shoulderAbductionL, panel: (document.getElementById('mp_sh_flex_l_B') || {}).innerText, findings: buildFindings('B').filter(f => /가동범위/.test(f.sym)).map(f => f.level), hasMotion: !!SHOTS.sh_flex_l.B.motion } };
+    // 사진 저장소(IndexedDB)를 못 쓰는 환경: 축소 사본(localStorage)으로라도 이전 검사를 다시 연다(예전: 읽다가 오류로 복원 전체가 멈춤)
+    const tiny = document.createElement('canvas'); tiny.width = 360; tiny.height = 640; tiny.getContext('2d').drawImage(c, 0, 0, 360, 640);
+    localStorage.setItem(LS + '_img_trunk_l_B', tiny.toDataURL('image/jpeg', .6));
+    const idbGet0 = idbGet; idbGet = () => Promise.reject(new Error('IndexedDB 사용 불가')); let noIdb;
+    try { await restoreAll(); await __wait('trunk_l', 'B', 30000);
+      if (!localStorage.getItem(LS + '_meta')) localStorage.setItem(LS + '_meta', JSON.stringify({ name: '홍길동', savedAt: Date.now() }));
+      const cp = await checkPreviousSession(); // 앱을 열 때 '이전 검사 복원' 안내를 띄울지 정하는 함수
+      noIdb = { ok: true, w: SHOTS.trunk_l.B.canvas.width, prompt: !!(cp && cp.photoCount >= 1) };
+      // 같은 환경에서 초기화: 사진 저장소 삭제가 실패해도 축소 사본·좌표는 지워져야 한다(남으면 다음에 열 때 되살아난다)
+      const idbDel0 = idbDel; idbDel = () => Promise.reject(new Error('IndexedDB 사용 불가')); window.confirm = () => true;
+      try { await clearAll(); } finally { idbDel = idbDel0; }
+      noIdb.left = ['img', 'mk', 'pose', 'motion'].flatMap(k => TESTS.flatMap(t => ['B', 'A'].map(sl => localStorage.getItem(`${LS}_${k}_${t.id}_${sl}`)))).filter(Boolean).length;
+    } catch (e) { noIdb = { ok: false, err: String(e) }; } finally { idbGet = idbGet0; }
+    out.noIdb = noIdb; return out;
   });
   assert.equal(r.ant.meta.src, 'legacy'); assert.equal(r.ant.g.g, 'C'); assert.match(r.ant.g.why, /예전 기록/); assert.equal(r.ant.edited, false);
   assert.equal(r.post.edited, true, '레거시 배열 형식 = 수동 편집본'); assert.equal(r.post.hip, false, '어느 점을 고쳤는지 모르면 골반 지정으로 보지 않는다'); assert.equal(r.post.hasHip, false);
   assert.ok(r.sh.hasMotion); assert.match(r.sh.panel, /예전 방식 분석/);
   assert.ok(r.sh.v < 60, `예전 영상 분석의 171°를 지표로 가져오면 안 된다(대표 사진 값 사용): ${r.sh.v}`);
   assert.ok(r.v3.v < 60, `v3.0.0 영상 분석값(계산 방식이 다름)도 지표로 쓰면 안 된다: ${r.v3.v}`); assert.match(r.v3.panel, /예전 방식 분석/);
-  return `예전 기록 등급 ${r.ant.g.label} · 외전(사진) ${r.sh.v.toFixed(0)}°`;
+  // 예전 방식 영상: 값이 대표 장면 한 장에서 나오므로 '정밀'도 '영상 N회 반복'도 아니다
+  assert.equal(r.oldVid.g.g, 'B', '예전 방식 영상이 정밀 등급으로 나옴'); assert.match(r.oldVid.g.why, /예전 방식 영상 분석/);
+  assert.match(r.oldVid.att, /예전 방식 영상 — 대표 장면 1장/); assert.doesNotMatch(r.oldVid.line, /영상 3회/); assert.match(r.oldVid.hint, /예전 방식으로 분석한 영상/);
+  assert.equal(r.oldVid.badge, '완료 · 보통', '복원 직후 사진 칸의 등급 표시(동작 분석이 붙은 뒤 다시 그려져야 한다)'); assert.match(r.oldVid.laGrade, /보통/, '복원 직후 즉시 분석의 등급 줄');
+  // 예전 버전이 720px 로 줄여 저장한 사진: 다시 분석하면 '축소 저장본 기준'으로 표시(예전: 표시 없이 정밀 등급 유지)
+  assert.equal(r.small.g0.g, 'A', '재분석 전에는 촬영 때 좌표 그대로이므로 정밀: ' + r.small.g0.why); assert.deepEqual(r.small.flag0, { reduced: true, img: null });
+  assert.equal(r.small.re, 'reduced'); assert.equal(r.small.g1.g, 'B'); assert.match(r.small.g1.why, /축소 저장본/);
+  // 폭이 720px 보다 큰 저장본은 줄인 사본이 아니다 → 재분석해도 정밀 그대로
+  assert.equal(r.wide.w, 900); assert.deepEqual(r.wide.flag0, { reduced: false, img: 'full' }); assert.equal(r.wide.re, null); assert.equal(r.wide.g1.g, 'A', r.wide.g1.why);
+  assert.equal(r.oldVid.reduced, true);
+  assert.deepEqual(r.noIdb, { ok: true, w: 360, prompt: true, left: 0 }, '사진 저장소를 못 쓸 때: 축소 사본으로 복원 · 시작 때 복원 안내 · 초기화하면 사본까지 삭제 — ' + JSON.stringify(r.noIdb));
+  return `예전 기록 등급 ${r.ant.g.label} · 외전(사진) ${r.sh.v.toFixed(0)}° · 예전 방식 영상 → ${r.oldVid.g.label} · 720px 저장본 재분석 → ${r.small.g1.label}`;
 });
 
 exports['점 편집·초기화·표시: 살짝 누른 점은 편집이 아니다 / 초기화는 회원 정보·AI 기록까지 지운다 / 참고 지표는 판정하지 않는다'] = () => withApp(async page => {
@@ -104,7 +190,28 @@ exports['점 편집·초기화·표시: 살짝 누른 점은 편집이 아니다
     // 3) 실제로 끌어 옮김(골반 두 점)
     for (const i of [23, 24]) { const p = at(i); ev('pointerdown', p.x, p.y); ev('pointermove', p.x + 6, p.y - 5); ev('pointerup', p.x + 6, p.y - 5); }
     const dragged = snap();
+    // 4) 손 뗀 신호를 놓친 끌기(화면 밖에서 뗌 등): 다음에 다른 점을 누를 때, 그때까지 옮긴 것을 먼저 저장하고 새 끌기를 시작한다.
+    //    (합성 이벤트의 포인터는 '붙잡힌' 상태가 아니라서 이 경로를 탄다. 손가락 두 개가 동시에 닿아 있는 경우는 아래 실제 터치 테스트가 확인)
+    const ev2 = (type, x, y, id) => cv.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: id, bubbles: true, cancelable: true }));
+    const rec = () => JSON.parse(localStorage.getItem(LS + '_pose_ant_B'));
+    const y11 = s.pose[11].y, y12 = s.pose[12].y; { const a = at(11), b = at(12);
+      ev2('pointerdown', a.x, a.y, 21); ev2('pointermove', a.x, a.y - 9, 21); ev2('pointerdown', b.x, b.y, 22); ev2('pointermove', a.x, a.y - 12, 21); ev2('pointerup', b.x, b.y, 22); ev2('pointerup', a.x, a.y - 12, 21); }
+    const multi = { ...snap(), moved11px: (s.pose[11].y - y11) * rc.height, moved12: s.pose[12].y - y12, savedY11: rec().lm[11].y, memY11: +s.pose[11].y.toFixed(5), savedEd: rec().ed.slice().sort((a, b) => a - b), savedEdited: rec().edited, dragLeft: dragLm };
     togglePoseEdit('ant', 'B');
+    // 5) 재분석을 누르고 인식이 끝나기 전에 점을 끌기 시작 → 인식이 끝난 뒤 손을 뗌: 방금 인식한 좌표가 '직접 고친 것'으로 저장되면 안 된다
+    togglePoseEdit('ant', 'B');
+    { const a = at(13); s.meta.eng = null; [...document.querySelectorAll('#zone_ant_B .photo-retake')].find(b => /재분석/.test(b.textContent)).click();
+      ev2('pointerdown', a.x, a.y, 31); ev2('pointermove', a.x + 10, a.y - 10, 31);
+      await new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { if (s.meta && s.meta.eng) { clearInterval(iv); res(); } else if (Date.now() - t0 > 30000) { clearInterval(iv); rej(new Error('재분석 시간 초과')); } }, 50); });
+      ev2('pointerup', a.x + 10, a.y - 10, 31); }
+    const reDrag = { edited: !!s.poseEdited, ed: (s.editedIdx || []).slice(), savedEdited: rec().edited, dragLeft: dragLm, editOn: !!editPose };
+    // 6) 점을 끄는 중에 그 칸에 새 사진이 들어옴(재촬영) → 예전 사진에서 손을 떼도 새 사진의 좌표가 '직접 고친 것'이 되면 안 된다
+    togglePoseEdit('ant', 'B');
+    { const a = at(13), old = s.canvas; ev2('pointerdown', a.x, a.y, 41); ev2('pointermove', a.x + 10, a.y - 10, 41);
+      await __upload('ant', 'B', __frame(await __load('/_cache/img/front.jpg'), { rot: 1 }));
+      old.dispatchEvent(new PointerEvent('pointerup', { clientX: a.x + 10, clientY: a.y - 10, pointerId: 41, bubbles: true, cancelable: true })); }
+    const retake = { edited: !!s.poseEdited, savedEdited: rec().edited, dragLeft: dragLm, newCanvas: s.canvas !== cv, editOn: !!editPose };
+    if (editPose) togglePoseEdit('ant', 'B');
     // 표시: 참고 지표는 개선·악화를 붙이지 않는다 / 머리 위치 음수 / 변화 없음의 이유
     const disp = { c: mChange('trunkLeanLat', 2, 14, 3, 3), c2: mChange('squatDrop', 30, 46, 5, 5), head: mNum('headOffsetAngle', -14), headPos: mNum('headOffsetAngle', 12),
       inBand: mChange('headOffsetAngle', -14, -2, 3, 3), warnOk: mChange('trunkShin', 30, 10, 5, 5), flip: mChange('shoulderTilt', 6, -6, 0.72, 0.72), okok: mChange('shoulderTilt', 3.5, -3.5, 1.2, 1.2) };
@@ -113,15 +220,21 @@ exports['점 편집·초기화·표시: 살짝 누른 점은 편집이 아니다
       const run = seq => { _resetRepState(); _repRef = ref; let t = 1000; seq.forEach(([lm, dt]) => { t += dt; _repTrack(lm, t); }); const r = _repReleased(); _resetRepState(); return r; };
       return { still: run(Array(60).fill([ref, 33])), drop3: run([[ref, 33], [null, 33], [null, 33], [null, 33], [ref, 33], [ref, 33]]), oneFrameSlow: run([[ref, 200], [moved, 200], [ref, 200], [ref, 200]]),
         step: run([[ref, 33], [moved, 33], [moved, 33], [moved, 33], [moved, 33], [moved, 33], [ref, 33]]), stepSlow: run([[ref, 200], [moved, 200], [moved, 200], [ref, 200]]), gone: run([[ref, 33], ...Array(20).fill([null, 33]), [ref, 33]]) }; })();
+    // 반복 촬영 도중 카메라 전환(이 페이지에는 카메라가 없어 전환 자체는 실패하지만, 반복 촬영 상태는 먼저 비워져야 한다)
+    const flip = (() => { _resetRepState(); const c1 = document.createElement('canvas'); c1.width = 10; _repShots = [{ canvas: c1 }]; _repPhase = 'reset'; _repRef = s.pose.map(p => p ? { ...p } : p);
+      const f0 = _camFacing; flipCamera(); const out = { n: _repShots.length, phase: _repPhase, ref: _repRef, w: c1.width }; _camFacing = f0; try { localStorage.setItem('ng_cam_facing', f0); } catch (e) {} return out; })();
     // 초기화: 회원 정보·AI 기록·스냅숏까지
     document.getElementById('cName').value = '김회원'; document.getElementById('cAge').value = '63'; document.getElementById('cGender').value = 'F';
     AI_HISTORY.narrative.ant = { results: [{ text: '이전 회원 소견' }], active: 0 }; TRAINER_ONLY.finalReport = '이전 회원 메모';
     await idbSet(LS + '_snapshot', { meta: { name: '김회원' } });
     const adjBefore = _ageRomAdj();
-    window.confirm = () => true; await clearAll();
+    // 초기화 버튼을 누르는 순간 자동 저장이 예약돼 있었고(0.3초 뒤 실행), 저장소를 지우는 데 시간이 걸리는 상황
+    const cm0 = clearAllMotionData; clearAllMotionData = () => new Promise(r => setTimeout(r, 450)); autoSave();
+    window.confirm = () => true; try { await clearAll(); } finally { clearAllMotionData = cm0; }
+    await new Promise(r => setTimeout(r, 450)); const raceMeta = localStorage.getItem(LS + '_meta');
     const cleared = { name: document.getElementById('cName').value, age: document.getElementById('cAge').value, gender: document.getElementById('cGender').value, adj: _ageRomAdj(),
       ai: Object.keys(AI_HISTORY.narrative).length, tr: TRAINER_ONLY.finalReport, snap: await idbGet(LS + '_snapshot'), img: await idbGet(LS + '_img_ant_B'), pose: localStorage.getItem(LS + '_pose_ant_B'), shot: !!(SHOTS.ant.B && SHOTS.ant.B.img) };
-    return { before, tapped, jiggled, dragged, disp, adjBefore, cleared, rel };
+    return { before, tapped, jiggled, dragged, multi, reDrag, retake, flip, raceMeta, disp, adjBefore, cleared, rel };
   });
   // 누르기만 한 점은 편집이 아니다: 반복 촬영 중앙값이 유지되고 골반 높이가 켜지지 않는다
   assert.deepEqual(r.tapped.ed, [], '누르기만 했는데 편집한 점으로 기록됨'); assert.equal(r.tapped.edited, false); assert.equal(r.tapped.hasHip, false);
@@ -129,6 +242,16 @@ exports['점 편집·초기화·표시: 살짝 누른 점은 편집이 아니다
   assert.deepEqual(r.jiggled.ed, [], '1px 떨림은 편집이 아니다');
   // 실제로 옮긴 점은 기록되고, 골반 두 점을 옮기면 골반 높이가 표시된다
   assert.deepEqual(r.dragged.ed.slice().sort(), [23, 24]); assert.equal(r.dragged.edited, true); assert.equal(r.dragged.hip, true); assert.equal(r.dragged.hasHip, true);
+  // 손 뗀 신호를 놓친 끌기: 다음 누름 때 그때까지 옮긴 것(−9px)이 저장되고, 그 뒤에 온 옛 포인터의 움직임(−12px)은 따르지 않는다
+  assert.ok(Math.abs(r.multi.moved11px + 9) < 0.6, `옮긴 만큼(−9px) 저장돼야 한다: ${r.multi.moved11px.toFixed(2)}px`); assert.equal(r.multi.moved12, 0, '누르기만 한 점이 옮겨짐');
+  assert.deepEqual(r.multi.savedEd, [11, 23, 24], '저장된 기록에 옮긴 점이 없음'); assert.equal(r.multi.savedEdited, true); assert.equal(r.multi.savedY11, r.multi.memY11, '옮긴 좌표가 저장되지 않음'); assert.equal(r.multi.dragLeft, null);
+  // 재분석이 끝나는 사이에 끌던 것 / 재촬영으로 사진이 바뀐 뒤 뗀 것은 저장하지 않는다
+  assert.deepEqual(r.reDrag, { edited: false, ed: [], savedEdited: false, dragLeft: null, editOn: false }, '재분석 중 끌기: 새로 인식한 좌표가 직접 고친 것으로 저장됨 — ' + JSON.stringify(r.reDrag));
+  assert.deepEqual(r.retake, { edited: false, savedEdited: false, dragLeft: null, newCanvas: true, editOn: false }, '재촬영 중 끌기: 새 사진의 좌표가 직접 고친 것으로 저장됨 — ' + JSON.stringify(r.retake));
+  // 반복 촬영 도중 카메라를 바꾸면 처음부터 다시(찍어 둔 사진을 버리고, 자세 풀기 기준도 비운다)
+  assert.deepEqual(r.flip, { n: 0, phase: 'hold', ref: null, w: 0 }, '카메라 전환 뒤 반복 촬영 상태: ' + JSON.stringify(r.flip));
+  // 초기화 도중에 예약돼 있던 자동 저장이 돌아도 이전 회원 정보가 다시 저장되지 않는다
+  assert.ok(r.raceMeta === null || JSON.parse(r.raceMeta).name === '', '초기화 뒤 저장소에 이전 회원 정보가 남음: ' + r.raceMeta);
   // 표시
   assert.equal(r.disp.c.verdict, 'na'); assert.match(r.disp.c.txt, /^참고 \+12°$/); assert.equal(r.disp.c.cls, 'same'); assert.match(r.disp.c2.txt, /^참고 \+16%$/);
   assert.match(r.disp.head, /14°\(귀가 어깨보다 뒤\)/); assert.equal(r.disp.headPos, '12°');
@@ -143,3 +266,62 @@ exports['점 편집·초기화·표시: 살짝 누른 점은 편집이 아니다
   return `누르기만 함 → 편집 아님(중앙값 ${r.tapped.v.toFixed(1)}° 유지) · 끌어 옮김 → 골반 표시 · 초기화 뒤 회원 정보 비움`;
 });
 
+// 실제 터치 입력 경로(브라우저가 손가락마다 포인터를 붙잡는다): 끄는 손가락만 따르고, 다른 손가락은 무시한다
+exports['점 편집 — 두 손가락: 한 점을 끄는 중에 다른 손가락이 닿아도 옮긴 점이 저장되고, 닿기만 한 점은 그대로'] = () => withApp(async page => {
+  await page.evaluate(HELPERS);
+  const pts = await page.evaluate(async () => {
+    startAnalysis('full');
+    await __upload('ant', 'B', __frame(await __load('/_cache/img/front.jpg')));
+    __asLive('ant', 'B', [{ shoulderTilt: 0.4, spineAngle: 0.1 }, { shoulderTilt: 0.5, spineAngle: 0.2 }, { shoulderTilt: 0.6, spineAngle: 0.3 }]);
+    const s = SHOTS.ant.B, cv = s.canvas; cv.scrollIntoView({ block: 'center' }); await new Promise(r => setTimeout(r, 400));
+    togglePoseEdit('ant', 'B');
+    window.__pd = []; cv.addEventListener('pointerdown', e => window.__pd.push({ id: e.pointerId, type: e.pointerType }), true);
+    window.__pu = []; ['pointerup', 'pointercancel'].forEach(t => cv.addEventListener(t, e => window.__pu.push({ id: e.pointerId, t, y23: +(SHOTS.ant.B.pose[23].y * cv.getBoundingClientRect().height).toFixed(1) }), true));
+    const rc = cv.getBoundingClientRect(), at = i => ({ x: rc.left + s.pose[i].x * rc.width, y: rc.top + s.pose[i].y * rc.height });
+    return { a: at(23), b: at(24), y23: s.pose[23].y, x24: s.pose[24].x, y24: s.pose[24].y, rcH: rc.height, vw: innerWidth, vh: innerHeight };
+  });
+  for (const [x, y] of [[pts.a.x, pts.a.y], [pts.a.x, pts.a.y - 26], [pts.b.x, pts.b.y], [pts.b.x + 12, pts.b.y + 12]]) assert.ok(x >= 0 && x < pts.vw && y >= 0 && y < pts.vh, `터치할 점이 화면 밖: ${x.toFixed(0)},${y.toFixed(0)} / ${pts.vw}x${pts.vh}`);
+  const cdp = await page.context().newCDPSession(page);
+  const T = (type, touchPoints) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints });
+  const f1 = dy => ({ x: Math.round(pts.a.x), y: Math.round(pts.a.y + dy), id: 1 }), f2 = (dx, dy) => ({ x: Math.round(pts.b.x + dx), y: Math.round(pts.b.y + dy), id: 2 });
+  await T('touchStart', [f1(0)]);
+  await T('touchMove', [f1(-8)]); await T('touchMove', [f1(-20)]);
+  await T('touchStart', [f1(-20), f2(0, 0)]);      // 두 번째 손가락이 다른 점(반대쪽 골반) 위에 닿는다
+  await T('touchMove', [f1(-20), f2(12, 12)]);     // 두 번째 손가락을 움직여도 그 점은 옮겨지지 않는다
+  await T('touchEnd', [f2(12, 12)]);               // 두 번째 손가락만 먼저 뗀다(touchEnd 에 적은 손가락이 떼어진다) — 끌기는 끝나지 않는다
+  await T('touchMove', [f1(-26)]);                 // 첫 손가락은 계속 끈다
+  await T('touchEnd', []);
+  await page.waitForTimeout(200);
+  const r = await page.evaluate(p => { const s = SHOTS.ant.B, rec = JSON.parse(localStorage.getItem(LS + '_pose_ant_B'));
+    return { pd: window.__pd, pu: window.__pu, ed: (s.editedIdx || []).slice(), edited: !!s.poseEdited, dy23: (s.pose[23].y - p.y23) * p.rcH, d24: Math.abs(s.pose[24].x - p.x24) + Math.abs(s.pose[24].y - p.y24),
+      savedEd: rec.ed, savedEdited: rec.edited, savedY23: rec.lm[23].y, memY23: +s.pose[23].y.toFixed(5), dragLeft: dragLm }; }, pts);
+  assert.ok(r.pd.length >= 2 && r.pd.every(e => e.type === 'touch') && new Set(r.pd.map(e => e.id)).size >= 2, '터치 두 개가 사진에 닿았어야 의미 있는 검사: ' + JSON.stringify(r.pd));
+  assert.ok(r.pu.length === 2 && r.pu.every(e => e.t === 'pointerup') && r.pu[0].id === r.pd[1].id && r.pu[1].id === r.pd[0].id, '두 번째 손가락을 먼저, 첫 손가락을 나중에 뗐어야 한다: ' + JSON.stringify(r.pu));
+  assert.deepEqual(r.ed, [23], '끈 점만 직접 지정한 점으로 기록'); assert.equal(r.edited, true, '옮긴 점이 저장되지 않음(직접 지정으로 인정 안 됨)');
+  assert.ok(Math.abs(r.dy23 + 26) < 3, `끈 만큼 옮겨져야 한다(두 번째 손가락을 뗀 뒤에도 계속): ${r.dy23.toFixed(1)}px`); assert.equal(r.d24, 0, '닿기만 한 점이 옮겨짐');
+  assert.deepEqual(r.savedEd, [23]); assert.equal(r.savedEdited, true); assert.equal(r.savedY23, r.memY23, '옮긴 좌표가 저장되지 않음'); assert.equal(r.dragLeft, null);
+  return `끈 점 ${r.dy23.toFixed(0)}px 이동·저장 · 닿기만 한 점 그대로`;
+}, { hasTouch: true });
+
+// 사진을 올리고 인식이 끝나기 전에 불러오기·초기화가 칸을 비운 경우: 뒤늦게 끝난 인식이 이전 회원의 좌표를 빈 칸에 다시 써 넣으면 안 된다
+exports['비우는 중에 끝난 인식: 불러오기·초기화 직전에 올린 사진의 좌표·사진이 빈 칸에 되살아나지 않는다'] = () => withApp(async page => {
+  await page.evaluate(HELPERS);
+  const r = await page.evaluate(async () => {
+    startAnalysis('full'); await ensurePoseEngine();
+    const url = __frame(await __load('/_cache/img/front.jpg')).toDataURL('image/jpeg', .9);
+    // 인식을 '끝나기 직전'에 붙잡아 두었다가, 칸을 비운 뒤에 풀어 준다(실행 속도에 기대지 않는다)
+    let release, reached; const gate = new Promise(res => { release = res; }), atGate = new Promise(res => { reached = res; }), rp0 = runPoseRobust;
+    runPoseRobust = async function () { const x = await rp0.apply(this, arguments); reached(); await gate; return x; };
+    try {
+      loadImg('ant', 'B', url);                          // 갤러리 사진을 올린다
+      await atGate;                                      // 사진은 올라왔고 인식 결과가 막 나오려는 순간
+      const mid = { img: !!SHOTS.ant.B.img, loader: document.querySelectorAll('#zone_ant_B .pload').length };
+      await _wipeLocalSession();                         // 불러오기가 이 기기를 비운다(초기화도 같은 방식으로 칸을 새 것으로 바꾼다)
+      release(); await new Promise(res => setTimeout(res, 400));
+      return { midImg: mid.img, midLoader: mid.loader, pose: localStorage.getItem(LS + '_pose_ant_B'), mem: !!(SHOTS.ant.B && (SHOTS.ant.B.pose || SHOTS.ant.B.img)), img: (await idbGet(LS + '_img_ant_B')) || null, loader: document.querySelectorAll('#zone_ant_B .pload').length };
+    } finally { runPoseRobust = rp0; }
+  });
+  assert.equal(r.midImg, true, '비우기 전에 사진이 올라와 있어야 의미 있는 검사'); assert.equal(r.midLoader, 1, '비우는 순간 인식이 진행 중이어야 의미 있는 검사');
+  assert.equal(r.pose, null, '비운 칸에 이전 사진의 좌표가 다시 저장됨'); assert.equal(r.mem, false, '비운 칸(메모리)에 이전 사진·좌표가 다시 들어옴'); assert.equal(r.img, null); assert.equal(r.loader, 0, '"감지 중" 표시가 남음');
+  return '비운 뒤에 끝난 인식 결과는 버림';
+});
