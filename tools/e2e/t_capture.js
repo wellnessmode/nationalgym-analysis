@@ -27,7 +27,8 @@ const snapshot = (page, tid, slot) => page.evaluate(([tid, slot]) => {
 }, [tid, slot]);
 
 exports['자동 촬영: 조건이 맞으면 3회 반복 촬영 → 정밀 등급, 다시 분석해도·복원해도 같은 값'] = () =>
-  withCam(makeCamVideo('cam_stillmove', IMG, { still: 60, move: 15 }), async page => {
+  // 카메라 해상도는 폭 900px(실제 폰의 1080p 급). 폭이 720px 이하면 '저장할 때 720px로 줄이는' 예전 문제를 잡아낼 수 없다.
+  withCam(makeCamVideo('cam_stillmove_w', IMG, { still: 60, move: 15, w: 900, h: 1600 }), async page => {
     await startOrientation(page, { tilt: 0 });
     const ok = await shoot(page, 'ant', 'B', 90000, { reps: true });
     assert.ok(ok, '90초 안에 자동 촬영이 끝나지 않음: ' + JSON.stringify(await page.evaluate(() => ({ gate: _lastGate, reps: _repShots.length, phase: _repPhase }))));
@@ -37,7 +38,7 @@ exports['자동 촬영: 조건이 맞으면 3회 반복 촬영 → 정밀 등급
     assert.ok(Math.abs(s.meta.roll) < 0.5, '기울기 기록');
     assert.equal(s.grade.g, 'A', '정밀 등급: ' + s.grade.why);
     assert.ok(s.meta.reps.every(r => !r.noReset), '반복 사이에 자세를 풀었는지(움직임) 확인됨');
-    assert.ok(Math.max(s.w, s.h) <= 1600, '저장 크기');
+    assert.deepEqual([s.w, s.h], [900, 1600], '카메라 해상도 그대로 찍힌다(긴 변 1600px 이하)'); assert.equal(s.meta.img, 'full', "측정한 사진을 그대로 저장했다는 표시");
     // 반복 간 흩어짐(같은 사진이 다시 들어온 것이므로 작아야 한다)과 불확도
     const sp = s.meta.reps.map(r => r.m.shoulderTilt); const range = Math.max(...sp) - Math.min(...sp);
     assert.ok(range < 0.6, `반복 간 어깨 기울기 차 ${range.toFixed(2)}°`);
@@ -64,9 +65,10 @@ exports['자동 촬영: 조건이 맞으면 3회 반복 촬영 → 정밀 등급
     await page.waitForFunction(() => typeof SHOTS === 'object' && SHOTS.ant && SHOTS.ant.B && SHOTS.ant.B.pose && SHOTS.ant.B.canvas && typeof calcM === 'function', null, { timeout: 40000, polling: 200 });
     const rl = await page.evaluate(async b4 => { const s = SHOTS.ant.B, m = shotMetrics('ant', 'B');
       await ensurePoseEngine(); const d = await detectStill(s.img, 'ant'); let mx = 0; d.landmarks.forEach((p, i) => { const q = b4.pose[i]; if (p && q) mx = Math.max(mx, Math.abs(p.x - q[0]), Math.abs(p.y - q[1])); });
-      return { w: s.canvas.width, h: s.canvas.height, dm: Math.max(...Object.keys(b4.m).map(k => Math.abs(b4.m[k] - m[k]))), mx, g: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, reduced: !!(s.meta && s.meta.reduced),
+      return { w: s.canvas.width, h: s.canvas.height, dm: Math.max(...Object.keys(b4.m).map(k => Math.abs(b4.m[k] - m[k]))), mx, g: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, reduced: !!(s.meta && s.meta.reduced), img: s.meta && s.meta.img,
         re: Math.abs(calcM(d.landmarks, s.canvas.width, s.canvas.height, shotCtx('ant', 'B')).shoulderTilt - b4.single) }; }, b4);
-    assert.deepEqual([rl.w, rl.h], [b4.w, b4.h], '새로고침 뒤 사진 크기가 달라짐(축소 저장)'); assert.equal(rl.reduced, false);
+    assert.ok(b4.w > 720, '폭이 720px 보다 커야 의미 있는 검사');
+    assert.deepEqual([rl.w, rl.h], [b4.w, b4.h], '새로고침 뒤 사진 크기가 달라짐(축소 저장)'); assert.equal(rl.reduced, false); assert.equal(rl.img, 'full');
     assert.ok(rl.dm < 1e-3, '새로고침 뒤 지표가 달라짐: ' + rl.dm); assert.equal(rl.g, b4.g); assert.equal(rl.nRep, 3);
     assert.ok(rl.mx < 2e-4 && rl.re < 0.02, `새로고침 뒤 재분석이 촬영 때와 다름: 좌표 ${rl.mx}, 어깨 ${rl.re}°`);
     return `어깨 ${s.m.shoulderTilt}° (3회 ${sp.join(' / ')}) · 오차 ±${s.u.toFixed(2)}° · 재분석 차 ${re.d.toExponential(1)}° · 새로고침 뒤 재분석 차 ${rl.re.toExponential(1)}°`;

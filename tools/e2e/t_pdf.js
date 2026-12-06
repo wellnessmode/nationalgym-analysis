@@ -37,7 +37,10 @@ exports['PDF 리포트: 표지 점수·변화 문구·검사별 판정이 화면
     const { doc, filename } = await buildFinalPDF(); window.html2canvas = orig;
     const blob = doc.output('blob'), head = new TextDecoder().decode(new Uint8Array(await blob.slice(0, 5).arrayBuffer()));
     const ps = pairedScores(), dt = scoreDeltaText(ps), bm = shotMetrics('ant', 'B'), am = shotMetrics('ant', 'A');
-    return { texts, els, pages: doc.getNumberOfPages(), size: blob.size, head, filename, shots,
+    // 공유 카드(회원에게 보내는 한 장): 그려지는 글자를 모은다
+    const cardTexts = [], ft = CanvasRenderingContext2D.prototype.fillText; CanvasRenderingContext2D.prototype.fillText = function (t) { cardTexts.push(String(t)); return ft.apply(this, arguments); };
+    let cardCv = null; try { cardCv = await buildShareCard('홍길동', '정인재'); } finally { CanvasRenderingContext2D.prototype.fillText = ft; }
+    return { texts, els, pages: doc.getNumberOfPages(), size: blob.size, head, filename, shots, card: { texts: cardTexts, w: cardCv && cardCv.width, ring: subScores('B').total },
       ps: { b: ps.pairB, a: ps.pairA, all: ps.scoreB, n: ps.n }, dt: dt && dt.txt, pairStable,
       cellB: shotShow('ant', 'B', 'shoulderTilt', bm.shoulderTilt).cell, cellA: shotShow('ant', 'A', 'shoulderTilt', am.shoulderTilt).cell,
       chg: mChange('shoulderTilt', bm.shoulderTilt, am.shoulderTilt, shotUncert('ant', 'B', 'shoulderTilt'), shotUncert('ant', 'A', 'shoulderTilt')).txt,
@@ -53,7 +56,12 @@ exports['PDF 리포트: 표지 점수·변화 문구·검사별 판정이 화면
   assert.deepEqual([st.b1, st.a1, st.d1, st.n1], [st.b0, st.a0, st.d0, st.n0], `Before에만 있는 검사가 전후 점수를 바꿈: ${JSON.stringify(st)}`);
   // 표지의 숫자는 이름표 바로 옆에서 확인한다(날짜 같은 다른 숫자와 우연히 맞는 것을 피함)
   assert.match(cover, new RegExp(`BEFORE\\s*${r.ps.b}\\s*[가-힣]`), cover); assert.match(cover, new RegExp(`AFTER\\s*${r.ps.a}\\s*[가-힣]`), cover);
-  if (r.ps.all !== r.ps.b) assert.match(cover, new RegExp(`Before 전체 항목 기준 점수는 ${r.ps.all}점`), '전체 항목 점수가 다르면 표지에 따로 적는다');
+  assert.notEqual(r.ps.all, r.ps.b, '전체 항목 점수와 같은 항목끼리의 점수가 달라야 의미 있는 검사(후면 Before 사진 때문에 달라진다)');
+  assert.match(cover, new RegExp(`Before 전체 항목 기준 점수는 ${r.ps.all}점`), '전체 항목 점수가 다르면 표지에 따로 적는다');
+  // 공유 카드: 큰 점수(Before 전체 항목)와 전후 비교의 Before 숫자(같은 항목끼리)가 다르면 한 장에 서로 다른 Before 점수가 보인다 → 무엇인지 적혀 있어야 한다
+  assert.equal(r.card.w, 1080); assert.equal(r.card.ring, r.ps.all); assert.ok(r.card.texts.includes(String(r.ps.all)), '카드의 큰 점수 = Before 전체 항목 점수');
+  assert.ok(r.card.texts.some(t => t.includes(`${r.ps.b} → ${r.ps.a}점`)), '카드의 전후 비교는 같은 항목끼리: ' + JSON.stringify(r.card.texts.filter(t => /→/.test(t))));
+  assert.ok(r.card.texts.some(t => t.includes(`왼쪽 ${r.ps.all}점은 Before 전체 항목 기준`)), '카드에 두 Before 점수의 차이를 설명하는 줄이 없음: ' + JSON.stringify(r.card.texts.slice(0, 14)));
   assert.ok(cover.includes(r.dt), `표지 변화 문구 = 화면 문구(${r.dt}): ${cover}`); assert.ok(r.hero.includes(r.dt), '화면도 같은 문구');
   // 본문 = 화면과 같은 판정 칸
   assert.ok(body.includes(r.name) && body.includes(r.cellB) && body.includes(r.cellA) && body.includes(r.chg), `본문에 ${r.name} / ${r.cellB} / ${r.cellA} / ${r.chg}: ${body.slice(0, 600)}`);

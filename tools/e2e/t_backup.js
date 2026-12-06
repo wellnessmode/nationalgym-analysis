@@ -9,7 +9,7 @@ const { launch } = require('./harness.js');
 async function withApp(fn, opt) { const h = await launch(opt); try { const r = await fn(h.page, h); assert.deepEqual(h.errors, [], '페이지 오류'); return r; } finally { await h.close(); } }
 const HELPERS = () => {
   window.__load = src => new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = src; });
-  window.__frame = (img, p) => { p = p || {}; const W = 720, H = 1280, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+  window.__frame = (img, p) => { p = p || {}; const W = p.W || 720, H = p.H || 1280, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
     x.fillStyle = '#d9d6d0'; x.fillRect(0, 0, W, H); const s = Math.min(W / img.width, H / img.height) * (p.scale || 0.8);
     x.translate(W / 2, H / 2); x.rotate((p.rot || 0) * Math.PI / 180); x.drawImage(img, -img.width * s / 2, -img.height * s / 2, img.width * s, img.height * s); return c; };
   window.__wait = (tid, slot, ms) => new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { const s = SHOTS[tid] && SHOTS[tid][slot]; if (s && s.pose && s.canvas) { clearInterval(iv); res(); } else if (Date.now() - t0 > (ms || 60000)) { clearInterval(iv); rej(new Error('시간 초과 ' + tid + slot)); } }, 80); });
@@ -18,7 +18,8 @@ const HELPERS = () => {
   window.__seed = async () => {
     startAnalysis('full');
     const img = await __load('/_cache/img/front.jpg');
-    await __upload('ant', 'B', __frame(img)); await __upload('sh_flex_l', 'B', __frame(img));
+    // 사진 폭은 900px — 720px 이하면 '저장·전송할 때 줄였는지'를 구별할 수 없다
+    await __upload('ant', 'B', __frame(img, { W: 900, H: 1600 })); await __upload('sh_flex_l', 'B', __frame(img, { W: 900, H: 1600 }));
     const s = SHOTS.ant.B; Object.assign(s.meta, { src: 'live', roll: 1.2, pitch: -2, mounted: true, gateOk: true, nRep: 3, auto: true, frame: { span: 0.6, cx: 0.5 },
       reps: [{ m: { shoulderTilt: 3.9, spineAngle: 0.1 } }, { m: { shoulderTilt: 4.4, spineAngle: 0.3 } }, { m: { shoulderTilt: 4.1, spineAngle: 0.2 } }] });
     s.pose[23].y += 0.004; s.pose[24].y -= 0.003; s.editedIdx = [23, 24]; savePose('ant', 'B', true);
@@ -30,7 +31,7 @@ const HELPERS = () => {
     await new Promise(r => setTimeout(r, 500)); // 사진 저장(IndexedDB) 대기
   };
   window.__key = () => { const m = shotMetrics('ant', 'B'), s = SHOTS.ant.B; return JSON.parse(JSON.stringify({ name: document.getElementById('cName').value, age: document.getElementById('cAge').value, gender: document.getElementById('cGender').value,
-    ant: { m, g: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, ed: s.editedIdx, hip: hipMarked(s), w: s.canvas.width, h: s.canvas.height, roll: s.meta && s.meta.roll },
+    ant: { m, g: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, ed: s.editedIdx, hip: hipMarked(s), w: s.canvas.width, h: s.canvas.height, roll: s.meta && s.meta.roll, img: s.meta && s.meta.img, reduced: !!(s.meta && s.meta.reduced) },
     sh: { v: shotMetrics('sh_flex_l', 'B').shoulderAbductionL, src: SHOTS.sh_flex_l.B.meta && SHOTS.sh_flex_l.B.meta.src, hasMotion: !!SHOTS.sh_flex_l.B.motion },
     chk: CHK.ant_sh_B || null, ai: (AI_HISTORY.narrative.ant || {}).results ? AI_HISTORY.narrative.ant.results[0].text : null, score: compositeScore(aggregateRelevant('B')) })); };
   // 다른 회원의 흔적(저장소 + 화면 입력란)
@@ -55,12 +56,13 @@ exports['백업 파일: 내보내기 → (다른 회원 데이터가 남은 기�
   const snap = JSON.parse(exp.json);
   assert.deepEqual(Object.keys(snap.images).sort(), ['ant_B', 'sh_flex_l_B']); assert.equal(snap.fmt, 3); assert.equal(snap.meta.age, '52');
   assert.ok(snap.images.ant_B.pose && snap.images.ant_B.pose.meta.reps.length === 3 && snap.images.sh_flex_l_B.motion.values.shoulderAbductionL === 151, '묶음에 좌표·반복 기록·동작 분석이 들어 있어야 한다');
-  assert.equal(snap.images.ant_B.reduced, undefined, '백업 파일에는 측정한 사진이 그대로 들어간다');
+  assert.equal(snap.images.ant_B.reduced, undefined, '백업 파일에는 측정한 사진이 그대로 들어간다'); assert.equal(snap.images.ant_B.pose.meta.img, 'full');
+  assert.deepEqual([exp.before.ant.w, exp.before.ant.h, exp.before.ant.img, exp.before.ant.reduced], [900, 1600, 'full', false]);
   await page.evaluate(() => __plantOther());
   await importVia(page, exp.json);
   await restored(page);
   const after = await page.evaluate(async () => { const k = (() => { const m = shotMetrics('ant', 'B'), s = SHOTS.ant.B; return JSON.parse(JSON.stringify({ name: document.getElementById('cName').value, age: document.getElementById('cAge').value, gender: document.getElementById('cGender').value,
-      ant: { m, g: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, ed: s.editedIdx, hip: hipMarked(s), w: s.canvas.width, h: s.canvas.height, roll: s.meta && s.meta.roll },
+      ant: { m, g: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, ed: s.editedIdx, hip: hipMarked(s), w: s.canvas.width, h: s.canvas.height, roll: s.meta && s.meta.roll, img: s.meta && s.meta.img, reduced: !!(s.meta && s.meta.reduced) },
       sh: { v: shotMetrics('sh_flex_l', 'B').shoulderAbductionL, src: SHOTS.sh_flex_l.B.meta && SHOTS.sh_flex_l.B.meta.src, hasMotion: !!SHOTS.sh_flex_l.B.motion },
       chk: CHK.ant_sh_B || null, ai: (AI_HISTORY.narrative.ant || {}).results ? AI_HISTORY.narrative.ant.results[0].text : null, score: compositeScore(aggregateRelevant('B')) })); })();
     return { k, otherImg: await idbGet(LS + '_img_post_B'), otherPose: localStorage.getItem(LS + '_pose_post_B'), otherMotion: localStorage.getItem(LS + '_motion_ohs_l_B'), postShot: !!(SHOTS.post && SHOTS.post.B && SHOTS.post.B.img) }; });
@@ -68,7 +70,8 @@ exports['백업 파일: 내보내기 → (다른 회원 데이터가 남은 기�
   assert.deepEqual({ name: a.name, age: a.age, gender: a.gender, chk: a.chk }, { name: b.name, age: b.age, gender: b.gender, chk: b.chk }, '회원 정보·체크리스트');
   for (const k of Object.keys(b.ant.m)) assert.ok(Math.abs(b.ant.m[k] - a.ant.m[k]) < 0.01, `정면 ${k}: ${b.ant.m[k]} → ${a.ant.m[k]}`);
   assert.deepEqual(Object.keys(a.ant.m).sort(), Object.keys(b.ant.m).sort());
-  assert.deepEqual({ ...a.ant, m: 0 }, { ...b.ant, m: 0 }, '정면: 등급·반복 수·직접 지정한 점·사진 크기·기울기');
+  assert.deepEqual({ ...a.ant, m: 0 }, { ...b.ant, m: 0 }, '정면: 등급·반복 수·직접 지정한 점·사진 크기·기울기·그대로 저장 표시');
+  assert.equal(a.ant.w, 900, '복원한 사진이 줄어 있음(백업에는 측정한 사진이 그대로 들어가야 한다)');
   assert.deepEqual(a.sh, b.sh, '영상 검사: 영상 분석값이 그대로 지표로'); assert.equal(a.sh.v, 151); assert.equal(a.score, b.score, '점수');
   assert.equal(after.otherImg, undefined, '다른 회원 사진이 남음'); assert.equal(after.otherPose, null); assert.equal(after.otherMotion, null); assert.equal(after.postShot, false);
   return `어깨 ${a.ant.m.shoulderTilt.toFixed(1)}°(3회) · 골반(지정점) ${a.ant.m.hipTilt.toFixed(1)}° · 팔 들기 ${a.sh.v}° · 점수 ${a.score} — 복원 일치`;
@@ -108,16 +111,19 @@ exports['클라우드 저장 → 불러오기: 축소 사본이어도 좌표·�
   const data = JSON.parse(saved.data);
   assert.deepEqual(Object.keys(data.images).sort(), ['ant_B', 'sh_flex_l_B']); assert.equal(data.images.ant_B.reduced, true, '클라우드 사본은 축소본으로 표시');
   assert.ok(data.images.ant_B.pose.meta.reps.length === 3 && data.images.sh_flex_l_B.motion.values.shoulderAbductionL === 151);
+  const cloudW = await page.evaluate(src => new Promise(res => { const i = new Image(); i.onload = () => res(i.width); i.src = src; }), data.images.ant_B.img);
+  assert.equal(before.ant.w, 900); assert.equal(cloudW, 720, '클라우드로 보내는 사진은 폭 720px 축소본'); assert.ok(cloudW < before.ant.w, '원본보다 작아야 "축소본" 검사가 의미 있다');
   await page.evaluate(async key => { await __plantOther(); cloudLoadSession(key); }, saved.key);
   await restored(page);
-  const after = await page.evaluate(async () => { const s = SHOTS.ant.B, m = shotMetrics('ant', 'B'); const out = { m: JSON.parse(JSON.stringify(m)), g: shotGrade('ant', 'B').g, reduced: !!(s.meta && s.meta.reduced), w: s.canvas.width, sh: shotMetrics('sh_flex_l', 'B').shoulderAbductionL,
+  const after = await page.evaluate(async () => { const s = SHOTS.ant.B, m = shotMetrics('ant', 'B'); const out = { m: JSON.parse(JSON.stringify(m)), g: shotGrade('ant', 'B').g, reduced: !!(s.meta && s.meta.reduced), img: (s.meta && s.meta.img) || null, w: s.canvas.width, sh: shotMetrics('sh_flex_l', 'B').shoulderAbductionL,
       name: document.getElementById('cName').value, age: document.getElementById('cAge').value, otherPose: localStorage.getItem(LS + '_pose_post_B') };
     // 축소 사본에서 '재분석'을 누른 것과 같은 경로
     await ensurePoseEngine(); const btn = [...document.querySelectorAll('#zone_ant_B .photo-retake')].find(b => /재분석/.test(b.textContent)); btn.click();
     await new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { if (s.meta && s.meta.reanalyzed) { clearInterval(iv); res(); } else if (Date.now() - t0 > 30000) { clearInterval(iv); rej(new Error('재분석 시간 초과')); } }, 100); });
     out.re = { g: shotGrade('ant', 'B'), v: shotMetrics('ant', 'B').shoulderTilt, edited: !!s.poseEdited }; return out; });
   for (const k of Object.keys(before.ant.m)) assert.ok(Math.abs(before.ant.m[k] - after.m[k]) < 0.01, `정면 ${k}: ${before.ant.m[k]} → ${after.m[k]}`);
-  assert.equal(after.g, before.ant.g); assert.equal(after.reduced, true); assert.ok(after.w <= 720, '클라우드 사본은 720px 이하'); assert.equal(after.sh, 151);
+  assert.equal(after.g, before.ant.g); assert.equal(after.reduced, true); assert.equal(after.img, null, '축소 사본에는 "그대로 저장" 표시가 남으면 안 된다');
+  assert.equal(after.w, 720, '불러온 사진은 축소본'); assert.ok(after.w < before.ant.w); assert.equal(after.sh, 151);
   assert.equal(after.name, '홍길동'); assert.equal(after.age, '52'); assert.equal(after.otherPose, null, '다른 회원 좌표가 남음');
   assert.equal(after.re.g.g, 'B'); assert.match(after.re.g.why, /축소 저장본/); assert.ok(Math.abs(after.re.v - before.ant.m.shoulderTilt) < 1e-9, '반복 촬영 중앙값은 재분석해도 그대로');
   return `불러온 뒤 지표 일치 · 재분석하면 등급 ${after.re.g.label} — ${after.re.g.why}`;

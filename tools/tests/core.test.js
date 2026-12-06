@@ -519,3 +519,19 @@ test('촬영 게이트 — 가운데 안내는 화면에 보이는 방향(전면
   const front = [0, 2, 4, 6, 8, 8, 6, 4, 2, 0].map(c => project(toPlane(pose.headForward(standing(), c), 'front'), { ...f, scale: 4.6 }));
   assert.equal(NGM.gate({ lm: front[9], tid: 'ant', hist: front, histT, aspect: asp }).ok, true);
 });
+
+test('변화 판정: 오차가 숫자가 아니어도(NaN) 같은 값·둘 다 정상을 악화로 내지 않는다', () => {
+  const c = NGM.change('shoulderTilt', 2, 2, NaN, NaN);
+  assert.equal(c.verdict, 'same'); assert.equal(c.bothOk, true); assert.ok(isFinite(c.mdc) && c.mdc > 0, '최소검출변화가 숫자여야 한다');
+  assert.equal(NGM.change('shoulderTilt', 2, 2.5, NaN, 1).verdict, 'same');
+  assert.equal(NGM.change('shoulderTilt', 2, 9, NaN, Infinity).verdict, 'worse', '오차를 몰라도 뚜렷한 변화는 변화');
+  assert.equal(NGM.change('shoulderAbductionL', 150, 150, NaN, NaN).verdict, 'same');
+  assert.equal(NGM.change('shoulderAbductionL', 150, 150, -1, undefined).verdict, 'same');
+  // 음수 오차는 '아주 작은 오차'가 아니라 '모르는 것'이다 → 기본 오차를 쓴다(작은 오차로 치면 오차 안의 차이를 변화로 판정한다)
+  { const d = NGM.DEF.shoulderAbductionL, lo = 1.96 * Math.SQRT2 * 0.6 * d.sem, hi = 1.96 * Math.SQRT2 * d.sem, mid = (lo + hi) / 2;
+    assert.equal(NGM.change('shoulderAbductionL', 150, 150 + mid, -1, -1).verdict, 'same', '음수 오차 = 모름 → 기본 오차 기준으로는 오차 안');
+    near(NGM.change('shoulderAbductionL', 150, 150 + mid, -1, -1).mdc, hi, 1e-9, '기본 오차의 최소검출변화');
+    assert.equal(NGM.change('shoulderAbductionL', 150, 150 + mid, d.sem * 0.5, d.sem * 0.5).verdict, 'better', '실제로 잰 작은 오차라면 변화로 본다'); }
+  // 표에서는 주의 → 정상으로 바뀌는 16° → 5°: '변화 없음'이 되면 표의 판정과 어긋난다
+  const h = NGM.change('headOffsetAngle', 16, 5); assert.equal(h.lvB, 'warn'); assert.equal(h.lvA, 'ok'); assert.equal(h.verdict, 'better');
+});

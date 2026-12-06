@@ -70,7 +70,7 @@ async function startOrientation(page, o) {
   }, o || {});
 }
 
-// opt:{camVideo: 가짜 카메라 영상 경로, tier:'full'|'lite', viewport}
+// opt:{camVideo: 가짜 카메라 영상 경로, tier:'full'|'lite', viewport, hasTouch: 터치 화면 모사}
 async function launch(opt) {
   opt = opt || {};
   ensureAssets(opt.tiers);
@@ -79,7 +79,7 @@ async function launch(opt) {
   const args = ['--no-sandbox', '--autoplay-policy=no-user-gesture-required'];
   if (opt.camVideo) args.push('--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--use-file-for-fake-video-capture=' + opt.camVideo);
   const browser = await chromium.launch({ args });
-  const ctx = await browser.newContext({ viewport: opt.viewport || { width: 412, height: 915 }, permissions: opt.camVideo ? ['camera'] : [], baseURL: base });
+  const ctx = await browser.newContext({ viewport: opt.viewport || { width: 412, height: 915 }, permissions: opt.camVideo ? ['camera'] : [], baseURL: base, hasTouch: !!opt.hasTouch });
   const page = await ctx.newPage();
   const errors = [];
   page.on('pageerror', e => errors.push(String(e).slice(0, 300)));

@@ -9,6 +9,7 @@
 //
 // 실행:  node tools/repeat-test/run.js            (N=30, 세션 60 — 약 20분)
 //        N=10 SESS=6 node tools/repeat-test/run.js  (빠르게)
+//        SEED=7 node tools/repeat-test/run.js       (다른 난수열로 한 번 더 — 세션 수를 늘릴 때는 씨앗이 다른 실행의 횟수를 합친다)
 // 필요:  playwright(크로미움). 모델·샘플 사진은 tools/.cache 로 내려받는다.
 //
 // 조건: C = 재촬영(위치 ±5%, 인물 크기 62~86%, 조명 ±20%, 센서 노이즈)
@@ -18,7 +19,10 @@
 //
 // 판정 안정성 읽는 법:
 //   · '다시 찍으면 판정이 달라질 확률' = 1 − Σp² (무작위로 고른 두 세션의 판정이 다를 확률). '가장 흔한 판정이 아닌 비율'보다 크다.
-//   · 0번 관찰됐다고 0%가 아니다. n세션에서 0번이면 실제 비율의 95% 상한은 1 − 0.05^(1/n) (20세션 14%, 60세션 4.9%).
+//   · 0번 관찰됐다고 0%가 아니다. n세션에서 다른 판정이 0번이면
+//       '한 세션이 다른 판정을 낼 확률 p'의 95% 상한은 1 − 0.05^(1/n)   (20세션 14%, 60세션 4.9%, 120세션 2.5%)
+//       '두 세션의 판정이 서로 다를 확률 2p(1−p)'의 상한은 그 두 배쯤     (20세션 24%, 60세션 9.3%, 120세션 4.8%)
+//     이다. 통과 기준 '다시 찍어 판정이 바뀌는 비율 5% 이하'는 뒤쪽 숫자로 본다 → 0번이어도 120세션쯤은 있어야 입증된다.
 //   · '값 그대로 판정'은 평균 측정값을 오차 감안 없이 판정한 단계다. 지금 방식이 이와 다르게 나오면(예: 3.1° → 수평 범위)
 //     그것은 '기준을 확실히 넘을 때만 표시'하기로 한 설계의 결과이지 재현성이 좋아진 것만은 아니다 — 함께 본다.
 //
@@ -28,15 +32,15 @@
 'use strict';
 const path = require('path');
 const { launch } = require(path.join(__dirname, '../e2e/harness.js'));
-const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = process.env.TIER || 'full';
+const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = process.env.TIER || 'full', SEED = +(process.env.SEED || 20261205);
 
 (async () => {
   const h = await launch({ tier: TIER });
   try {
-    const out = await h.page.evaluate(async ({ N, SESS }) => {
+    const out = await h.page.evaluate(async ({ N, SESS, SEED }) => {
       await ensurePoseEngine();
       const img = await new Promise((res, rej) => { const i = new Image(); i.onload = () => res(i); i.onerror = rej; i.src = '/_cache/img/front.jpg'; });
-      let seed = 20261205; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
+      let seed = SEED >>> 0; const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
       const uni = (a, b) => a + (b - a) * rnd(), gauss = () => { let s = 0; for (let i = 0; i < 12; i++) s += rnd(); return s - 6; };
       // 재촬영 한 장: 세로 프레임에 인물을 다시 배치. p:{roll(폰 기울기 → 영상 내용이 그만큼 돌아감), lean(사람이 실제로 기운 각)}
       const shot = p => { const W = 720, H = 1280, c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
@@ -68,21 +72,23 @@ const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = proce
           o[k] = { now: lv, old: NGM.judge(k, reps[0][k + 'Raw']).level, med }; }); return o; };
       const flips = arr => { const cnt = {}; arr.forEach(v => cnt[v] = (cnt[v] || 0) + 1); const n = arr.length, top = Math.max(...Object.values(cnt));
         const pair = 1 - Object.values(cnt).reduce((s, c) => s + (c / n) * (c / n), 0); // 두 세션의 판정이 다를 확률
-        return { rate: 1 - top / n, pair, n, cnt, upper0: 1 - Math.pow(0.05, 1 / n) }; };
+        const u0 = 1 - Math.pow(0.05, 1 / n); // 0번 관찰일 때 '한 세션이 다른 판정일 확률'의 95% 상한
+        return { rate: 1 - top / n, pair, n, cnt, upper0: u0, upperPair0: 2 * u0 * (1 - u0) }; };
       res.verdict = {};
       for (const lean of [0, 4]) { const S = []; for (let i = 0; i < SESS; i++) S.push(await judgeSession(lean));
         res.verdict[lean] = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { const mv = NGM.util.mean(S.map(s => s[k].med)); res.verdict[lean][k] = { mean: mv, plain: NGM.judge(k, mv).level, now: flips(S.map(s => s[k].now)), old: flips(S.map(s => s[k].old)) }; }); }
       return res;
-    }, { N, SESS });
+    }, { N, SESS, SEED });
+    if (process.env.OUT) require('fs').writeFileSync(process.env.OUT, JSON.stringify(Object.assign({ seed: SEED }, out)));
 
     const f = (x, n) => (x == null ? '—' : x.toFixed(n == null ? 2 : n)), KO = { shoulderTilt: '어깨 기울기', spineAngle: '몸통 기울기', hipTilt: '골반 기울기(모델 추정점 — 앱에서는 판정 안 함)' };
-    console.log(`\n재촬영 재현성 — 앱 실제 경로 (모델 ${out.eng.t}@${out.eng.m}/${out.eng.d}, N=${out.N})`);
+    console.log(`\n재촬영 재현성 — 앱 실제 경로 (모델 ${out.eng.t}@${out.eng.m}/${out.eng.d}, N=${out.N}, 난수 씨앗 ${SEED})`);
     console.log('표준편차 / 범위(최대−최소), 단위 °\n');
     console.log('| 지표 | C 재촬영 | D 재촬영+폰 ±2° (보정) | D 보정 안 했을 때 |');
     console.log('|---|---|---|---|');
     for (const k of Object.keys(out.spread)) { const s = out.spread[k]; console.log(`| ${KO[k]} | ${f(s.C.sd)} / ${f(s.C.range, 1)} | ${f(s.D.sd)} / ${f(s.D.range, 1)} | ${f(s.Draw.sd)} / ${f(s.Draw.range, 1)} |`); }
     const LV = { ok: '정상', warn: '주의', bad: '관리' }, cnt = c => Object.keys(c).map(k2 => `${LV[k2] || k2} ${c[k2]}`).join(' · ');
-    const pr = x => x.pair === 0 ? `0% (${x.n}세션 중 0번 — 95% 상한 ${f(x.upper0 * 100, 0)}%)` : `${f(x.pair * 100, 0)}%`;
+    const pr = x => x.pair === 0 ? `0% (${x.n}세션 중 0번 — 95% 상한: 한 세션 ${f(x.upper0 * 100, 1)}%, 두 세션이 서로 다를 확률 ${f(x.upperPair0 * 100, 1)}%)` : `${f(x.pair * 100, 0)}%`;
     console.log(`\n다시 찍으면 판정이 달라질 확률 — ${out.SESS}세션 (조건 D)\n`);
     console.log('| 사람의 실제 기울기 | 지표 | 평균 측정값 (값 그대로 판정) | 지금: 3회 중앙값 + 오차 감안 | 예전: 1회 · 보정 없음 · 값 그대로 |');
     console.log('|---|---|---|---|---|');

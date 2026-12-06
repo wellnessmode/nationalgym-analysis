@@ -459,22 +459,25 @@ NGM.score=function(map,opt){
 //  · 화면에 보이는 판정(오차 감안)이 Before·After 둘 다 정상이면 → 변화 없음(bothOk).
 //    귀가 어깨보다 뒤에 있는 −14° → −2°, 무릎 간격 +15% → +2% 는 둘 다 정상이지 '악화'가 아니다.
 //  · 한쪽이라도 정상 밖이면 → 실제 차이(delta)가 최소검출변화를 넘을 때 개선·악화.
-//    (경계까지의 거리만 재면 '주의 → 정상'으로 바뀐 30° → 10° 가 "변화 없음"이 되어 표의 판정과 어긋난다.)
+//    (경계까지의 거리만 재면, 표에서는 '주의 → 정상'으로 바뀐 머리 위치 16° → 5° 가 경계까지 7°뿐이라 "변화 없음"이 되어 표의 판정과 어긋난다.)
 //  · 좌우 기울기에서 크기는 비슷한데 기운 쪽만 반대로 바뀌었고 판정 단계도 같으면 → flip(방향 바뀜). 점수에는 변화 없음과 같게 쓴다.
 // verdict: better | worse | same | flip | na.  bothOk: 둘 다 정상이라서 same 인지(안내 문구용).
 NGM.change=function(key,before,after,uB,uA,opt){
   const d=NGM.DEF[key]; if(!d||typeof before!=='number'||typeof after!=='number'||!isFinite(before)||!isFinite(after))return {verdict:'na',delta:null,mdc:null};
-  const ub=uB==null?d.sem:Math.max(uB,d.sem*0.6), ua=uA==null?d.sem:Math.max(uA,d.sem*0.6);
+  // 오차가 숫자가 아니면(NaN 등) '모르는 것'으로 보고 기본값을 쓴다. 그대로 두면 최소검출변화가 NaN 이 되어,
+  // 값이 똑같고 둘 다 정상이어도 '악화'가 나왔다.
+  const fin=x=>typeof x==='number'&&isFinite(x)&&x>=0;
+  const ub=fin(uB)?Math.max(uB,d.sem*0.6):d.sem, ua=fin(uA)?Math.max(uA,d.sem*0.6):d.sem;
   const mdc=1.96*Math.sqrt(ub*ub+ua*ua);
   const rom=!!ROM_KEYS[key], adj=(opt&&opt.romAdj)||0;
-  const lvB=NGM.judge(key,before,{u:uB==null?undefined:uB,romAdj:adj}).level, lvA=NGM.judge(key,after,{u:uA==null?undefined:uA,romAdj:adj}).level;
+  const lvB=NGM.judge(key,before,{u:fin(uB)?uB:undefined,romAdj:adj}).level, lvA=NGM.judge(key,after,{u:fin(uA)?uA:undefined,romAdj:adj}).level;
   const bothOk=!rom&&lvB==='ok'&&lvA==='ok';
   let delta, good;
   if(d.kind==='min'){ delta=after-before; good=delta; }
   else if(d.kind==='absmax'){ delta=Math.abs(after)-Math.abs(before); good=-delta; }
   else { delta=after-before; good=-delta; }
   const eff=bothOk?0:delta;
-  let verdict=Math.abs(eff)<mdc?'same':(good>0?'better':'worse');
+  let verdict=(bothOk||Math.abs(eff)<mdc)?'same':(good>0?'better':'worse');
   if(verdict==='same'&&!bothOk&&lvB===lvA&&d.kind==='absmax'&&d.signed&&before*after<0&&Math.abs(after-before)>=mdc)verdict='flip';
   return {delta,eff,mdc,verdict,bothOk,lvB,lvA};
 };
