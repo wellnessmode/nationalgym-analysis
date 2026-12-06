@@ -474,7 +474,15 @@ const aiReply = who => ({
   chk: aiOk(JSON.stringify([{ id: 'ant_knee', sel: 1, reason: `${who} 사진에서 본 것` }])),
   sync: aiOk(JSON.stringify({ scale: 1.25, tx: 31, ty: -17, confidence: 'high', note: who })),
 });
-const fulfillAll = async (routes, reply) => { for (const k of Object.keys(routes)) await routes[k].fulfill(reply[k]); };
+// 응답을 보내고, 페이지가 그 응답을 다 받아 이어지는 처리까지 마칠 틈을 기다린다(정해진 시간만 믿지 않는다 — 응답 수신을 확인한 뒤 잠깐 기다림).
+// reply: {종류: 응답} 또는 종류를 받아 응답을 돌려주는 함수
+const fulfillAll = async (page, routes, reply) => {
+  const reqs = Object.keys(routes).map(k => routes[k].request());
+  const got = Promise.all(reqs.map(rq => new Promise(res => { const h = r => { if (r === rq) { page.off('requestfinished', h); res(); } }; page.on('requestfinished', h); })));
+  for (const k of Object.keys(routes)) await routes[k].fulfill(typeof reply === 'function' ? reply(k) : reply[k]);
+  await Promise.race([got, new Promise(res => setTimeout(res, 5000))]);
+  await page.evaluate(() => new Promise(res => setTimeout(res, 250)));
+};
 // AI 결과가 닿는 곳을 한 번에 읽는다: 기록·트레이너 전용 기록·체크리스트 초안 표시·겹쳐 보기 보정값·로딩 표시·기다리는 요청
 const aiState = page => page.evaluate(() => ({
   narr: ((AI_HISTORY.narrative.ant || {}).results || []).map(r => r.text), clin: ((AI_HISTORY.clinical.ant || {}).results || []).map(r => r.text), report: AI_HISTORY.report.results.map(r => r.text),
@@ -498,7 +506,7 @@ exports['늦게 온 AI 응답: 초기화하거나 사진을 바꾼 뒤에 도착
   const ai = await holdAI(page);
   await page.evaluate(HELPERS); await page.evaluate(AI_SETUP);
   // 0) 대조: 아무것도 바뀌지 않았으면 다섯 가지 결과가 모두 제자리에 들어간다(아래 검사가 '원래 안 들어가서' 통과하는 일이 없게)
-  await page.evaluate(AI_FIRE); await fulfillAll(await ai.take(AI_ALL), aiReply('정상')); await page.waitForTimeout(600);
+  await page.evaluate(AI_FIRE); await fulfillAll(page, await ai.take(AI_ALL), aiReply('정상'));
   const ok = await aiState(page);
   assert.deepEqual([ok.narr, ok.clin.length, ok.report.length], [['정상 자세 분석 문장.'], 1, 1], '대조: 분석 결과가 기록되지 않음 ' + JSON.stringify(ok));
   assert.ok(/정상 관리 내용/.test(ok.tClin) && /정상 트레이너 전용/.test(ok.tRep), '대조: 트레이너 전용 기록이 채워지지 않음 ' + JSON.stringify(ok));
@@ -509,7 +517,7 @@ exports['늦게 온 AI 응답: 초기화하거나 사진을 바꾼 뒤에 도착
   await page.evaluate(AI_FIRE); const r1 = await ai.take(AI_ALL);
   const mid = await page.evaluate(async () => { await __upload('ant', 'B', __frame(__img, { rot: 3 }));
     return { sugB: [...document.querySelectorAll('#cib_ant_B .ci-ai-sug')].length, ol: __ol(), confirmed: !!(CHK.ant_knee_B && CHK.ant_knee_B.sels && CHK.ant_knee_B.sels[2]), pill: document.getElementById('cp_ant_knee_B_2').className }; });
-  await fulfillAll(r1, aiReply('바뀌기전')); await page.waitForTimeout(600);
+  await fulfillAll(page, r1, aiReply('바뀌기전'));
   const re = await aiState(page);
   assert.deepEqual(mid, { sugB: 0, ol: '{}', confirmed: true, pill: 'ci-pill on-ok' }, '재촬영: 이전 사진의 AI 초안 표시·겹쳐 보기 보정은 지우고, 확정한 체크는 남겨야 한다 ' + JSON.stringify(mid));
   assert.deepEqual([re.narr, re.clin.length, re.report.length], [['정상 자세 분석 문장.'], 1, 1], '재촬영 뒤에 도착한 분석(이전 사진 기준)이 기록됨 ' + JSON.stringify(re));
@@ -517,39 +525,71 @@ exports['늦게 온 AI 응답: 초기화하거나 사진을 바꾼 뒤에 도착
   assert.deepEqual([re.sug.filter(id => /_B_/.test(id)), re.ol], [[], '{}'], '재촬영 뒤에 도착한 체크리스트 초안·보정값(이전 사진 기준)이 적용됨 ' + JSON.stringify(re));
   assert.deepEqual([re.busy, re.loading], [[], '0,false,false,false'], '버린 요청의 로딩 표시·기다림 표시가 남음 ' + JSON.stringify(re));
   assert.match(re.toast, /쓰지 않았습니다/, '결과를 버렸다는 안내가 없음: ' + re.toast);
+  // 1-나) 사진은 그대로인데 좌표가 바뀜 — 재분석, 그리고 점을 직접 옮김. 분석에 인용된 수치는 바뀌기 전 좌표의 것이다.
+  await page.evaluate(() => { showPhase('before'); generateBeforeNarrative('ant'); }); const rA = await ai.take(['narr']);
+  await page.evaluate(async () => { const s = SHOTS.ant.B, p0 = s.pose; [...document.querySelectorAll('#zone_ant_B .photo-retake')].find(b => /재분석/.test(b.textContent)).click();
+    await __to(new Promise(res => { const iv = setInterval(() => { if (s.pose !== p0) { clearInterval(iv); res(); } }, 50); }), 30000, '재분석 시간 초과'); document.getElementById('toastEl').textContent = ''; });
+  await fulfillAll(page, rA, aiReply('재분석전'));
+  const reA = await aiState(page);
+  await page.evaluate(() => { generateBeforeNarrative('ant'); }); const rE = await ai.take(['narr']);
+  const moved = await page.evaluate(() => { const s = SHOTS.ant.B, cv = s.canvas, rc = cv.getBoundingClientRect(), p = { x: rc.left + s.pose[11].x * rc.width, y: rc.top + s.pose[11].y * rc.height }, pe0 = s._pe || 0;
+    const ev = (type, x, y) => cv.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, bubbles: true, cancelable: true }));
+    togglePoseEdit('ant', 'B'); ev('pointerdown', p.x, p.y); ev('pointermove', p.x + 6, p.y - 5); ev('pointerup', p.x + 6, p.y - 5); togglePoseEdit('ant', 'B'); document.getElementById('toastEl').textContent = ''; return (s._pe || 0) - pe0; });
+  await fulfillAll(page, rE, aiReply('점편집전'));
+  const reE = await aiState(page); await page.evaluate(() => { showPhase('compare'); });
+  assert.equal(moved, 1, '점을 실제로 옮긴 상태여야 의미 있는 검사');
+  assert.deepEqual([reA.narr, reA.busy, reA.loading.split(',')[1]], [['정상 자세 분석 문장.'], [], 'false'], '재분석 뒤에 도착한 분석(바뀌기 전 좌표 기준)이 기록됨 ' + JSON.stringify(reA)); assert.match(reA.toast, /쓰지 않았습니다/);
+  assert.deepEqual([reE.narr, reE.busy, reE.loading.split(',')[1]], [['정상 자세 분석 문장.'], [], 'false'], '점을 옮긴 뒤에 도착한 분석(옮기기 전 좌표 기준)이 기록됨 ' + JSON.stringify(reE)); assert.match(reE.toast, /쓰지 않았습니다/);
   // 2) 다른 회원 — 응답을 기다리는 사이에 초기화하고 다음 회원 사진을 올림. 이전 회원의 분석이 다음 회원 기록·저장본에 들어가면 안 된다.
   await page.evaluate(AI_FIRE); const r2 = await ai.take(AI_ALL);
   const cleared = await page.evaluate(async () => { getOLM('ant').tx = 40; // 이전 회원 사진에 맞춰 둔 겹쳐 보기 수동 보정
     await clearAll(); const out = { chkLoad: document.querySelectorAll('.chk-loading').length, ol: __ol(), busy: Object.keys(_aiBusy) };
     document.getElementById('cName').value = '새회원'; await __upload('ant', 'B', __frame(__img, { rot: -2 })); document.getElementById('toastEl').textContent = '';
-    generateBeforeNarrative('ant'); return out; }); // 다음 회원의 새 요청 — 이전 회원의 요청이 아직 응답을 기다리고 있어도 나가야 한다
+    generateBeforeNarrative('ant'); runChecklistAI('ant', 'B'); return out; }); // 다음 회원의 새 요청 — 이전 회원의 요청이 아직 응답을 기다리고 있어도 나가야 한다
   assert.deepEqual(cleared, { chkLoad: 0, ol: '{}', busy: [] }, '초기화가 체크리스트 로딩 표시·겹쳐 보기 보정값·기다림 표시를 지우지 않음 ' + JSON.stringify(cleared));
-  const rN = await ai.take(['narr'], 8000);
-  await fulfillAll(r2, aiReply('이전회원')); await page.waitForTimeout(600);
+  const rN = await ai.take(['narr', 'chk'], 8000);
+  await fulfillAll(page, r2, aiReply('이전회원'));
   const nx = await aiState(page);
   assert.deepEqual([nx.narr, nx.clin, nx.report, nx.tClin, nx.tRep], [[], [], [], '{}', ''], '초기화 뒤에 도착한 이전 회원의 분석이 다음 회원 기록에 들어감 ' + JSON.stringify(nx));
   assert.deepEqual([nx.sug, nx.chkKeys, nx.ol], [[], [], '{}'], '초기화 뒤에 도착한 체크리스트 초안·보정값이 다음 회원 화면에 적용됨 ' + JSON.stringify(nx));
-  assert.deepEqual([nx.busy, nx.loading], [['narr_ant'], '0,true,false,false'], '이전 회원의 늦은 응답이 다음 회원이 보낸 요청의 로딩 표시·기다림 표시를 건드림(또는 리포트 로딩 표시가 남음) ' + JSON.stringify(nx));
+  assert.deepEqual([nx.busy.slice().sort(), nx.loading], [['chk_ant_B', 'narr_ant'], '1,true,false,false'], '이전 회원의 늦은 응답이 다음 회원이 보낸 요청의 로딩 표시·기다림 표시를 건드림(또는 리포트 로딩 표시가 남음) ' + JSON.stringify(nx));
   assert.doesNotMatch(nx.toast, /AI|리포트|초안|싱크/, '초기화 뒤에 이전 요청의 안내가 뜸: ' + nx.toast);
-  await rN.narr.fulfill(aiReply('새회원').narr); await page.waitForTimeout(500);
+  await fulfillAll(page, rN, aiReply('새회원'));
   const nw = await aiState(page);
   const saved = await page.evaluate(async () => { autoSave(); await new Promise(r => setTimeout(r, 700)); return JSON.stringify(await idbGet(LS + '_snapshot')) + (localStorage.getItem(LS + '_meta') || ''); });
   assert.deepEqual([nw.narr, nw.busy, nw.loading], [['새회원 자세 분석 문장.'], [], '0,false,false,false'], '다음 회원의 분석 결과가 제대로 들어가지 않음 ' + JSON.stringify(nw));
+  assert.ok(nw.sug.includes('cp_ant_knee_B_1'), '다음 회원의 체크리스트 초안이 표시되지 않음 ' + JSON.stringify(nw.sug));
   assert.ok(/새회원 자세 분석/.test(saved) && !/이전회원/.test(saved), '저장본에 이전 회원의 내용이 들어감: ' + saved.slice(0, 300));
-  // 3) '완료 → 트레이너 전송': 리포트를 기다리는 사이에 초기화하면 보내지 않는다 / 이미 생성 중이면 같은 리포트를 또 요청하지 않고 그 응답을 기다린다
+  // 3) '완료 → 트레이너 전송': 리포트를 기다리는 사이에 초기화하면 보내지 않는다 / 이미 생성 중이면 그 응답을 기다렸다가 보낸다 / 실패한 시도만 있으면 새로 생성한다
   await page.evaluate(() => { window.__sent = []; sendFinalReportToTrainer = async () => { __sent.push(TRAINER_ONLY.finalReport); }; showClientCompleteScreen = () => {}; document.getElementById('cTrEmail').value = 'trainer@example.com'; completeAndSendToTrainer(); });
   const r3 = await ai.take(['report']);
-  await page.evaluate(async () => { await clearAll(); }); await r3.report.fulfill(aiReply('보내면안됨').report); await page.waitForTimeout(700);
+  await page.evaluate(async () => { await clearAll(); }); await fulfillAll(page, r3, aiReply('보내면안됨')); await page.waitForTimeout(400);
   const s1 = await page.evaluate(() => ({ sent: __sent.length, loader: !!document.getElementById('buildLoader'), rep: TRAINER_ONLY.finalReport }));
   assert.deepEqual(s1, { sent: 0, loader: false, rep: '' }, '초기화 뒤에 이전 회원의 리포트가 전송됨(또는 진행 표시가 남음) ' + JSON.stringify(s1));
   await page.evaluate(async () => { await __upload('ant', 'B', __frame(__img)); document.getElementById('cTrEmail').value = 'trainer@example.com'; genAIReport(); completeAndSendToTrainer(); });
   const r4 = await ai.take(['report']); await page.waitForTimeout(700);
-  assert.equal(ai.held.filter(h => h.kind === 'report').length, 0, '리포트를 생성하는 중에 같은 리포트를 한 번 더 요청함');
-  await r4.report.fulfill(aiReply('한번만').report);
+  const waiting = await page.evaluate(() => ({ sent: __sent.length, loader: !!document.getElementById('buildLoader') }));
+  assert.deepEqual([waiting, ai.held.length], [{ sent: 0, loader: true }, 0], '생성 중인 리포트의 응답이 오기 전에 전송함(빈 리포트가 나간다) ' + JSON.stringify(waiting));
+  await fulfillAll(page, r4, aiReply('한번만'));
   await page.waitForFunction(() => window.__sent.length > 0, null, { timeout: 5000 });
-  const s2 = await page.evaluate(() => ({ sent: __sent, n: AI_HISTORY.report.results.length, loader: !!document.getElementById('buildLoader') }));
+  const s2 = await page.evaluate(() => ({ sent: __sent.slice(), n: AI_HISTORY.report.results.length, loader: !!document.getElementById('buildLoader') }));
   assert.deepEqual([s2.sent.length, s2.n, s2.loader], [1, 1, false], '생성 중이던 리포트를 기다렸다가 한 번만 보내야 한다 ' + JSON.stringify(s2)); assert.match(s2.sent[0], /한번만 트레이너 전용/);
-  return '재촬영 뒤·초기화 뒤에 도착한 AI 결과 5종 모두 버림 · 저장본에 이전 회원 내용 없음 · 트레이너 전송은 초기화 뒤 중단';
+  await page.evaluate(async () => { await clearAll(); await __upload('ant', 'B', __frame(__img)); document.getElementById('cTrEmail').value = 'trainer@example.com'; __sent.length = 0; genAIReport(); });
+  await fulfillAll(page, await ai.take(['report']), () => aiErr());
+  const errOnly = await page.evaluate(() => { const m = AI_HISTORY.report.results.map(r => r.model); completeAndSendToTrainer(); return m; });
+  await fulfillAll(page, await ai.take(['report'], 8000), aiReply('다시생성'));
+  await page.waitForFunction(() => window.__sent.length > 0, null, { timeout: 5000 });
+  const s3 = await page.evaluate(() => ({ sent: __sent.slice(), models: AI_HISTORY.report.results.map(r => r.model) }));
+  assert.deepEqual([errOnly, s3.models, s3.sent.length], [['error'], ['test-model'], 1], '실패한 시도만 있을 때는 리포트를 새로 생성해 보내야 한다 ' + JSON.stringify(s3)); assert.match(s3.sent[0], /다시생성 트레이너 전용/);
+  // 4) 불러오기 경로(기기 비우기 → 불러온 데이터 적용 → 새로고침): 비운 뒤에 도착한 응답도 쓰지 않는다
+  await page.evaluate(async () => { await clearAll(); await __upload('ant', 'B', __frame(__img)); await __upload('ant', 'A', __frame(__img, { rot: 1 })); showPhase('compare'); });
+  await page.evaluate(AI_FIRE); const r6 = await ai.take(AI_ALL);
+  const wiped = await page.evaluate(async () => { getOLM('ant').tx = 40; await _wipeLocalSession(); return { ol: __ol(), busy: Object.keys(_aiBusy) }; });
+  await fulfillAll(page, r6, aiReply('불러오기전'));
+  const wp = await aiState(page);
+  assert.deepEqual(wiped, { ol: '{}', busy: [] }, '기기 비우기가 겹쳐 보기 보정값·기다림 표시를 지우지 않음 ' + JSON.stringify(wiped));
+  assert.deepEqual([wp.narr, wp.clin, wp.report, wp.tClin, wp.tRep, wp.sug, wp.ol, wp.busy], [[], [], [], '{}', '', [], '{}', []], '기기를 비운 뒤에 도착한 이전 검사의 응답이 기록·화면에 들어감 ' + JSON.stringify(wp));
+  return '재촬영·재분석·점 편집 뒤, 초기화 뒤, 기기 비우기 뒤에 도착한 AI 결과를 모두 버림 · 저장본에 이전 회원 내용 없음 · 다음 회원의 새 요청은 그대로 · 트레이너 전송은 초기화 뒤 중단';
 });
 
 exports['AI 분석 횟수: 실패한 시도는 세지 않고, 응답을 기다리는 동안에는 같은 요청을 또 보내지 않는다'] = () => withApp(async page => {
@@ -557,16 +597,19 @@ exports['AI 분석 횟수: 실패한 시도는 세지 않고, 응답을 기다�
   const ai = await holdAI(page);
   await page.evaluate(HELPERS); await page.evaluate(AI_SETUP);
   const btn = sel => page.evaluate(sel => { const b = document.querySelector(sel); return b ? [b.textContent.trim(), b.disabled] : null; }, sel);
+  const sendBtns = () => page.evaluate(() => ({ clin: !!document.querySelector('#aiClin_ant [onclick^="sendClinicalToTrainer"]'), rep: !!document.querySelector('#aiReportContent [onclick^="sendFinalReportToTrainer"]'),
+    notes: document.querySelectorAll('#aiClin_ant .ai-fail-note, #aiReportContent .ai-fail-note').length }));
   // 1) 로딩 중에 버튼을 한 번 더 눌러도 요청은 하나씩만 나간다
   await page.evaluate(AI_FIRE); await page.evaluate(AI_FIRE); await page.waitForTimeout(800);
   const dbl = { kinds: ai.held.map(h => h.kind).sort(), toast: await page.evaluate(() => document.getElementById('toastEl').textContent) };
   assert.deepEqual(dbl.kinds, AI_ALL.slice().sort(), '같은 요청이 두 번 나감: ' + dbl.kinds); assert.match(dbl.toast, /기다리는 중/);
-  await fulfillAll(await ai.take(AI_ALL), aiReply('첫번째')); await page.waitForTimeout(500);
+  await fulfillAll(page, await ai.take(AI_ALL), aiReply('첫번째'));
   const one = await aiState(page);
   assert.deepEqual([one.narr.length, one.clin.length, one.report.length, one.busy], [1, 1, 1, []], '두 번 눌렀을 때 결과는 한 번만 기록돼야 한다 ' + JSON.stringify(one));
+  assert.deepEqual(await sendBtns(), { clin: true, rep: true, notes: 0 }, '성공한 분석에는 트레이너 전송 단추가 있어야 한다');
   // 2) 서버 오류가 세 번 나도 그 검사가 잠기지 않는다(예전: 오류도 1회로 세어 '분석 한도 도달')
   for (let i = 0; i < 3; i++) { await page.evaluate(() => { generateBeforeNarrative('ant'); buildClinical('ant', true); genAIReport(); });
-    const r = await ai.take(['narr', 'clin', 'report']); for (const k of Object.keys(r)) await r[k].fulfill(aiErr()); await page.waitForTimeout(400); }
+    await fulfillAll(page, await ai.take(['narr', 'clin', 'report']), () => aiErr()); }
   const afterErr = await page.evaluate(() => ({ narr: AI_HISTORY.narrative.ant.results.map(r => r.model), clin: AI_HISTORY.clinical.ant.results.map(r => r.model), report: AI_HISTORY.report.results.map(r => r.model),
     tClin: (TRAINER_ONLY.clinical.ant || {}).raw || '', tRep: TRAINER_ONLY.finalReport }));
   assert.deepEqual(afterErr.narr, ['test-model', 'error'], '실패한 시도는 다음 시도 때 지워져 하나만 남아야 한다 ' + JSON.stringify(afterErr));
@@ -574,8 +617,12 @@ exports['AI 분석 횟수: 실패한 시도는 세지 않고, 응답을 기다�
   assert.match(afterErr.tClin, /첫번째 관리 내용/, '오류 문구가 트레이너 전송용 기록을 덮어씀: ' + afterErr.tClin); assert.match(afterErr.tRep, /첫번째 트레이너 전용/);
   assert.deepEqual([await btn('#narr_ant .narr-btn'), await btn('#aiClin_ant .narr-btn'), await btn('#aiReportContent .narr-btn')],
     [['다시 분석하기 (2회 남음)', false], ['다시 분석하기 (2회 남음)', false], ['다시 생성하기 (2회 남음)', false]], '실패한 시도가 남은 횟수를 깎음');
+  // 실패한 시도가 보이는 동안에는 전송 단추가 없다(누르면 화면의 오류가 아니라 그 전에 받아 둔 분석이 나갔다). ◀ 로 성공한 결과로 돌아가면 다시 보인다.
+  const errUi = await sendBtns();
+  const backUi = await page.evaluate(() => { navClinical('ant', -1); navReport(-1); const q = s => !!document.querySelector(s), out = { clin: q('#aiClin_ant [onclick^="sendClinicalToTrainer"]'), rep: q('#aiReportContent [onclick^="sendFinalReportToTrainer"]') }; navClinical('ant', 1); navReport(1); return out; });
+  assert.deepEqual([errUi, backUi], [{ clin: false, rep: false, notes: 2 }, { clin: true, rep: true }], '실패한 시도 화면의 전송 단추 ' + JSON.stringify([errUi, backUi]));
   // 3) 성공한 분석만 세어 3회에서 멈춘다
-  for (let i = 0; i < 2; i++) { await page.evaluate(() => { generateBeforeNarrative('ant'); }); const r = await ai.take(['narr']); await r.narr.fulfill(aiReply('추가' + i).narr); await page.waitForTimeout(300); }
+  for (let i = 0; i < 2; i++) { await page.evaluate(() => { generateBeforeNarrative('ant'); }); await fulfillAll(page, await ai.take(['narr']), aiReply('추가' + i)); }
   const lim = await page.evaluate(() => { generateBeforeNarrative('ant'); return { models: AI_HISTORY.narrative.ant.results.map(r => r.model), toast: document.getElementById('toastEl').textContent }; });
   await page.waitForTimeout(500);
   assert.deepEqual([lim.models, ai.held.length, await btn('#narr_ant .narr-btn')], [['test-model', 'test-model', 'test-model'], 0, ['분석 한도 도달', true]], '성공 3회 뒤에는 더 보내지 않아야 한다 ' + JSON.stringify(lim)); assert.match(lim.toast, /분석 한도 도달/);
@@ -588,17 +635,21 @@ exports['AI 분석 횟수: 실패한 시도는 세지 않고, 응답을 기다�
     aiSyncImages('ant'); const b = document.getElementById('aiSyncBtn_ant'), out = { disabled: b.disabled, text: b.textContent.trim(), busy: Object.keys(_aiBusy) };
     if (keep === null) localStorage.removeItem(RATE_LIMIT.KEY); else localStorage.setItem(RATE_LIMIT.KEY, keep); return out; });
   assert.deepEqual([lock.disabled, lock.busy], [false, []], '한도 초과 뒤 AI 싱크 버튼이 잠김 ' + JSON.stringify(lock)); assert.doesNotMatch(lock.text, /분석 중/);
-  // 6) 응답이 끊겨 끝나지 않는 요청이 그 상자를 계속 잠그지 않는다 — 기다림 한도(약 3분)를 넘기면 다시 누를 수 있다
-  await page.evaluate(() => { buildClinical('ant', true); }); const stuck = await ai.take(['clin']);
-  await page.evaluate(() => { buildClinical('ant', true); }); await page.waitForTimeout(500);
+  // 6) 응답이 끊겨 끝나지 않는 요청이 그 상자를 계속 잠그지 않는다 — 기다림 한도(약 3분)를 넘기면 다시 누를 수 있다.
+  //    그렇게 다시 보낸 뒤에 예전 응답이 뒤늦게 오면 그것은 쓰지 않는다(먼저 오든 나중에 오든): 횟수 한도를 넘기거나, 오래된 답이 새 답과 트레이너 전송용 기록을 덮으면 안 된다.
+  await page.evaluate(() => { buildClinical('ant', true); genAIReport(); }); const stuck = await ai.take(['clin', 'report']);
+  await page.evaluate(() => { buildClinical('ant', true); genAIReport(); }); await page.waitForTimeout(500);
   assert.equal(ai.held.length, 0, '응답을 기다리는 중인데 같은 요청이 또 나감');
-  await page.evaluate(() => { _aiBusy.clin_ant.t -= AI_BUSY_MAX_MS + 1000; buildClinical('ant', true); }); // 한도만큼 시간이 지난 것으로 만든 뒤 다시 누름
-  const again = await ai.take(['clin'], 8000);
-  await stuck.clin.fulfill(aiReply('늦게옴').clin); await page.waitForTimeout(400);
-  const mid = await page.evaluate(() => ({ busy: Object.keys(_aiBusy), n: AI_HISTORY.clinical.ant.results.filter(r => r.model !== 'error').length }));
-  await again.clin.fulfill(aiReply('다시').clin); await page.waitForTimeout(400);
-  const fin = await page.evaluate(() => ({ busy: Object.keys(_aiBusy), texts: AI_HISTORY.clinical.ant.results.map(r => r.text.split('\n')[1]), raw: TRAINER_ONLY.clinical.ant.raw }));
-  assert.deepEqual([mid.busy, mid.n], [['clin_ant'], 2], '먼저 보낸 요청이 끝나면서 나중 요청의 기다림 표시까지 지움 ' + JSON.stringify(mid));
-  assert.deepEqual([fin.busy, fin.texts], [[], ['첫번째 개선 내용', '늦게옴 개선 내용', '다시 개선 내용']], JSON.stringify(fin)); assert.match(fin.raw, /다시 관리 내용/);
-  return '중복 요청 없음 · 오류 3회 뒤에도 2회 남음 · 성공 3회에서 멈춤 · 예전 잠금 해제 · 한도 초과 시 버튼 유지 · 끊긴 요청은 3분 뒤 다시 가능';
+  await page.evaluate(() => { _aiBusy.clin_ant.t -= AI_BUSY_MAX_MS + 1000; _aiBusy.report.t -= AI_BUSY_MAX_MS + 1000; buildClinical('ant', true); genAIReport(); }); // 한도만큼 시간이 지난 것으로 만든 뒤 다시 누름
+  const again = await ai.take(['clin', 'report'], 8000);
+  // 개선 분석은 예전 응답이 먼저, 종합 리포트는 새 응답이 먼저 도착한다
+  await fulfillAll(page, { clin: stuck.clin }, aiReply('늦게옴')); await fulfillAll(page, { report: again.report }, aiReply('다시'));
+  const mid = await page.evaluate(() => ({ busy: Object.keys(_aiBusy), clin: AI_HISTORY.clinical.ant.results.filter(r => r.model !== 'error').length, clinLoading: !!document.querySelector('#aiClin_ant .ai-loading'), tRep: TRAINER_ONLY.finalReport }));
+  await fulfillAll(page, { clin: again.clin }, aiReply('다시')); await fulfillAll(page, { report: stuck.report }, aiReply('늦게옴'));
+  const fin = await page.evaluate(() => ({ busy: Object.keys(_aiBusy), clin: AI_HISTORY.clinical.ant.results.map(r => r.text.split('\n')[1]), raw: TRAINER_ONLY.clinical.ant.raw,
+    rep: AI_HISTORY.report.results.map(r => r.text.split('\n')[1]), tRep: TRAINER_ONLY.finalReport, repLoading: !!document.querySelector('#aiReportContent .ai-loading') }));
+  assert.deepEqual([mid.busy, mid.clin, mid.clinLoading], [['clin_ant'], 1, true], '새 요청에 밀려난 예전 응답이 기록되거나, 새 요청의 로딩 표시·기다림 표시를 건드림 ' + JSON.stringify(mid)); assert.match(mid.tRep, /다시 트레이너 전용/);
+  assert.deepEqual([fin.busy, fin.clin, fin.rep, fin.repLoading], [[], ['첫번째 개선 내용', '다시 개선 내용'], ['첫번째 요약', '다시 요약'], false], '밀려난 예전 응답이 기록됨 ' + JSON.stringify(fin));
+  assert.match(fin.raw, /다시 관리 내용/); assert.match(fin.tRep, /다시 트레이너 전용/, '더 오래된 응답이 나중에 도착해 새 리포트를 덮음: ' + fin.tRep);
+  return '중복 요청 없음 · 오류 3회 뒤에도 2회 남음 · 실패 화면에는 전송 단추 없음 · 성공 3회에서 멈춤 · 예전 잠금 해제 · 한도 초과 시 버튼 유지 · 끊긴 요청은 3분 뒤 다시 가능(예전 응답은 버림)';
 });
