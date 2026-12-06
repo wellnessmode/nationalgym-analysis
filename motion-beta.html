@@ -2692,7 +2692,7 @@ let currentPhase = 'before';
 // ═══════════════════════════════════════════
 // BUILD INFO (업데이트 시 자동 갱신)
 // ═══════════════════════════════════════════
-const APP_VERSION='v3.0.6-beta';
+const APP_VERSION='v3.0.7-beta';
 const BUILD_TIME='2026-12-06'; // 실제 배포일과 어긋나지 않도록: 표시용 날짜는 lastModifiedDateStr()(서버 최종 수정일)로 자동 산출, 이 상수는 폴백
 
 // ═══════════════════════════════════════════
@@ -2744,6 +2744,9 @@ function showUpdateBanner(newVer){
 // ═══════════════════════════════════════════
 // 새 버전 배포 시 맨 위에 항목 추가
 const CHANGELOG = [
+  {ver:'v3.0.7-beta', date:'2026-12-06', items:[
+    '🔁 AI 응답이 끊긴 줄 알고 다시 눌렀지만 한도 초과 등으로 새 요청이 나가지 못한 경우, 뒤늦게 도착한 처음 요청의 답은 버리지 않고 씁니다(v3.0.6에서는 이 답까지 버렸습니다)',
+  ]},
   {ver:'v3.0.6-beta', date:'2026-12-06', items:[
     '✉️ AI 분석이 실패한 화면에서는 "트레이너에게 전송" 단추를 감춥니다 — 예전에는 화면에는 오류가 보이는데 누르면 그 전에 받아 둔 분석이 전송됐습니다. "완료 → 트레이너 전송"도 실패한 시도만 있으면 리포트를 새로 생성합니다',
     '⏳ 초기화한 뒤 다음 회원이 같은 검사에서 체크리스트 AI를 눌렀을 때, 이전 회원의 늦은 응답이 "분석 중" 표시를 지우던 문제를 고쳤습니다',
@@ -5108,23 +5111,26 @@ let _sessEpoch=0; // 기기를 비울 때마다(초기화·불러오기) 하나�
 //  · changed() — 같은 검사지만 요청에 쓴 사진이나 좌표가 바뀌었다(재촬영·재분석·점 편집) → 결과를 버리고 다시 하라고 알린다.
 // 상자 하나(box)는 응답을 기다리는 요청을 하나만 둔다 — 로딩 중에 버튼을 또 누르면 같은 분석이 두 번 나가고 남은 횟수만 줄었다.
 // 다만 기다림에는 끝이 있다: 재시도와 대체 모델까지 다 써도 3분 남짓이면 끝나므로, 그보다 오래된 요청은 응답이 끊긴 것으로 보고 다시 누를 수 있게 한다.
-//  · superseded() — 그렇게 같은 상자에서 새 요청이 나간 뒤에, 끊긴 줄 알았던 예전 요청의 응답이 뒤늦게 왔다 → 조용히 버린다.
+//  · superseded() — 그렇게 같은 상자에서 새 요청이 '실제로 나간' 뒤에, 끊긴 줄 알았던 예전 요청의 응답이 뒤늦게 왔다 → 조용히 버린다.
 //                   (둘 다 쓰면 분석 횟수 한도를 넘기고, 더 오래된 답이 나중에 도착해 새 답과 트레이너 전송용 기록을 덮는다)
-let _aiSeq=0; const _aiBusy={}, AI_BUSY_MAX_MS=200000;
+//                   다시 눌렀지만 한도 초과·비밀번호 없음으로 요청이 나가지 못했다면 밀려난 것이 아니다 — 뒤늦게 온 예전 답이 유일한 답이므로 쓴다.
+//  · sent()       — 한도·비밀번호 확인을 지나 요청을 보내기 직전에 부른다(위 판단의 근거).
+let _aiSeq=0; const _aiBusy={}, _aiSent={}, AI_BUSY_MAX_MS=200000;
 function _aiWaiting(box){ const b=_aiBusy[box]; return !!b&&Date.now()-b.t<AI_BUSY_MAX_MS; }
 function _aiTicket(box,slots){
   if(_aiWaiting(box))return null;
   const ep=_sessEpoch, my=++_aiSeq; _aiBusy[box]={id:my,t:Date.now()};
   const snap=(slots||[]).map(([tid,slot])=>{ const s=SHOTS[tid]?.[slot]; return [tid,slot,s,s&&s._ld,s&&s.pose,s&&s._pe]; });
   return {
+    sent:()=>{ if(!(_aiSent[box]>my))_aiSent[box]=my; },
     gone:()=>ep!==_sessEpoch,
-    superseded:()=>ep===_sessEpoch&&!(_aiBusy[box]&&_aiBusy[box].id===my),
+    superseded:()=>ep===_sessEpoch&&(_aiSent[box]||0)>my,
     changed:()=>snap.some(([tid,slot,s,ld,pose,pe])=>{ const c=SHOTS[tid]?.[slot]; return c!==s||(!!c&&(c._ld!==ld||c.pose!==pose||c._pe!==pe)); }),
     done:()=>{ if(_aiBusy[box]&&_aiBusy[box].id===my)delete _aiBusy[box]; },
   };
 }
 // 초기화·불러오기: 기다리던 요청의 결과는 어차피 버려진다 — 새 검사의 요청까지 막지 않게 '기다리는 중' 표시를 푼다
-function _aiReset(){ Object.keys(_aiBusy).forEach(k=>delete _aiBusy[k]); }
+function _aiReset(){ Object.keys(_aiBusy).forEach(k=>delete _aiBusy[k]); Object.keys(_aiSent).forEach(k=>delete _aiSent[k]); }
 function _aiIdle(box){ return new Promise(r=>{ const f=()=>{ if(!_aiWaiting(box))r(); else setTimeout(f,250); }; f(); }); }
 const AI_STALE_MSG='사진이나 점 위치가 바뀌어, 방금 도착한 AI 결과는 쓰지 않았습니다 — 필요하면 다시 눌러 주세요';
 const AI_BUSY_MSG='AI 응답을 기다리는 중입니다 — 잠시만 기다려 주세요';
@@ -5696,6 +5702,7 @@ async function autoFillChecklist(tid, slot){
       autoFillChecklistFallback(tid,slot);
       return;
     }
+    _tk.sent(); // 여기부터는 요청이 실제로 나간다
 
     // Show loading on checklist
     const bd=document.getElementById(`cib_${tid}_${slot}`);
@@ -5906,6 +5913,7 @@ ${AI_METRIC_RULES}
       renderNarrativeBox(tid,false);
       return;
     }
+    _tk.sent(); // 여기부터는 요청이 실제로 나간다
     let res=await fetchWithRetry(NG_API_BASE+'/v1/messages',{
       method:'POST',
       headers:{'Content-Type':'application/json','x-app-password':_pw},
@@ -6909,6 +6917,7 @@ async function aiSyncImages(tid){
   if(!_tk){ toast(AI_BUSY_MSG); return; }
   // 한도 초과면 버튼을 잠그기 전에 그만둔다(예전: 잠근 뒤에 그만둬서 버튼이 'AI 분석 중...'인 채로 남았다)
   if(!checkAndIncrement('AI 싱크: '+tid)){ _tk.done(); return; }
+  _tk.sent(); // 여기부터는 요청이 실제로 나간다
 
   const btn=document.getElementById('aiSyncBtn_'+tid);
   if(btn){btn.disabled=true;btn.textContent='AI 분석 중...'}
@@ -7959,6 +7968,7 @@ ${AI_METRIC_RULES}
       renderClinicalBox(tid);
       return;
     }
+    _tk.sent(); // 여기부터는 요청이 실제로 나간다
     // Sonnet → Haiku 폴백
     let res=await fetchWithRetry(NG_API_BASE+'/v1/messages',{
       method:'POST',
@@ -8315,6 +8325,7 @@ ${AI_METRIC_RULES}
       renderReportBox(false);
       return;
     }
+    _tk.sent(); // 여기부터는 요청이 실제로 나간다
     // Sonnet 시도 → 실패 시 Haiku 폴백 (백엔드 whitelisting 대응)
     let res=await fetchWithRetry(NG_API_BASE+'/v1/messages',{
       method:'POST',

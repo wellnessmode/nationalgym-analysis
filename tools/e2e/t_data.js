@@ -621,35 +621,51 @@ exports['AI 분석 횟수: 실패한 시도는 세지 않고, 응답을 기다�
   const errUi = await sendBtns();
   const backUi = await page.evaluate(() => { navClinical('ant', -1); navReport(-1); const q = s => !!document.querySelector(s), out = { clin: q('#aiClin_ant [onclick^="sendClinicalToTrainer"]'), rep: q('#aiReportContent [onclick^="sendFinalReportToTrainer"]') }; navClinical('ant', 1); navReport(1); return out; });
   assert.deepEqual([errUi, backUi], [{ clin: false, rep: false, notes: 2 }, { clin: true, rep: true }], '실패한 시도 화면의 전송 단추 ' + JSON.stringify([errUi, backUi]));
-  // 3) 성공한 분석만 세어 3회에서 멈춘다
-  for (let i = 0; i < 2; i++) { await page.evaluate(() => { generateBeforeNarrative('ant'); }); await fulfillAll(page, await ai.take(['narr']), aiReply('추가' + i)); }
-  const lim = await page.evaluate(() => { generateBeforeNarrative('ant'); return { models: AI_HISTORY.narrative.ant.results.map(r => r.model), toast: document.getElementById('toastEl').textContent }; });
-  await page.waitForTimeout(500);
-  assert.deepEqual([lim.models, ai.held.length, await btn('#narr_ant .narr-btn')], [['test-model', 'test-model', 'test-model'], 0, ['분석 한도 도달', true]], '성공 3회 뒤에는 더 보내지 않아야 한다 ' + JSON.stringify(lim)); assert.match(lim.toast, /분석 한도 도달/);
-  // 4) 예전 버전이 저장해 둔 '오류 3건으로 잠긴 검사'도 다시 분석할 수 있다
+  // 3) 예전 버전이 저장해 둔 '오류 3건으로 잠긴 검사'도 다시 분석할 수 있다
   const legacy = await page.evaluate(() => { const e = { text: '네트워크 오류: x', ts: 1, model: 'error' }; AI_HISTORY.narrative.post = { results: [e, Object.assign({}, e), Object.assign({}, e)], active: 2 }; renderNarrativeBox('post', false);
     const b = document.querySelector('#narr_post .narr-btn'); return [b.textContent.trim(), b.disabled]; });
   assert.deepEqual(legacy, ['다시 분석하기 (3회 남음)', false], '오류만 3건인 검사가 잠겨 있음');
-  // 5) 일일 한도에 걸렸을 때 겹쳐 보기 AI 버튼이 '분석 중'인 채로 잠기지 않는다
-  const lock = await page.evaluate(() => { const keep = localStorage.getItem(RATE_LIMIT.KEY); localStorage.setItem(RATE_LIMIT.KEY, JSON.stringify({ date: new Date().toISOString().slice(0, 10), daily: RATE_LIMIT.DAILY_MAX }));
-    aiSyncImages('ant'); const b = document.getElementById('aiSyncBtn_ant'), out = { disabled: b.disabled, text: b.textContent.trim(), busy: Object.keys(_aiBusy) };
-    if (keep === null) localStorage.removeItem(RATE_LIMIT.KEY); else localStorage.setItem(RATE_LIMIT.KEY, keep); return out; });
+  // 4) 일일 한도에 걸렸을 때 겹쳐 보기 AI 버튼이 '분석 중'인 채로 잠기지 않는다
+  const atLimit = fn => page.evaluate(fn => { const keep = localStorage.getItem(RATE_LIMIT.KEY); localStorage.setItem(RATE_LIMIT.KEY, JSON.stringify({ date: new Date().toISOString().slice(0, 10), daily: RATE_LIMIT.DAILY_MAX }));
+    try { return (0, eval)('(' + fn + ')')(); } finally { if (keep === null) localStorage.removeItem(RATE_LIMIT.KEY); else localStorage.setItem(RATE_LIMIT.KEY, keep); } }, fn.toString());
+  const lock = await atLimit(() => { aiSyncImages('ant'); const b = document.getElementById('aiSyncBtn_ant'); return { disabled: b.disabled, text: b.textContent.trim(), busy: Object.keys(_aiBusy) }; });
   assert.deepEqual([lock.disabled, lock.busy], [false, []], '한도 초과 뒤 AI 싱크 버튼이 잠김 ' + JSON.stringify(lock)); assert.doesNotMatch(lock.text, /분석 중/);
-  // 6) 응답이 끊겨 끝나지 않는 요청이 그 상자를 계속 잠그지 않는다 — 기다림 한도(약 3분)를 넘기면 다시 누를 수 있다.
+  // 5) 응답이 끊겨 끝나지 않는 요청이 그 상자를 계속 잠그지 않는다 — 기다림 한도(약 3분)를 넘기면 다시 누를 수 있다.
   //    그렇게 다시 보낸 뒤에 예전 응답이 뒤늦게 오면 그것은 쓰지 않는다(먼저 오든 나중에 오든): 횟수 한도를 넘기거나, 오래된 답이 새 답과 트레이너 전송용 기록을 덮으면 안 된다.
-  await page.evaluate(() => { buildClinical('ant', true); genAIReport(); }); const stuck = await ai.take(['clin', 'report']);
-  await page.evaluate(() => { buildClinical('ant', true); genAIReport(); }); await page.waitForTimeout(500);
+  await page.evaluate(AI_FIRE); const stuck = await ai.take(AI_ALL);
+  await page.evaluate(AI_FIRE); await page.waitForTimeout(500);
   assert.equal(ai.held.length, 0, '응답을 기다리는 중인데 같은 요청이 또 나감');
-  await page.evaluate(() => { _aiBusy.clin_ant.t -= AI_BUSY_MAX_MS + 1000; _aiBusy.report.t -= AI_BUSY_MAX_MS + 1000; buildClinical('ant', true); genAIReport(); }); // 한도만큼 시간이 지난 것으로 만든 뒤 다시 누름
-  const again = await ai.take(['clin', 'report'], 8000);
-  // 개선 분석은 예전 응답이 먼저, 종합 리포트는 새 응답이 먼저 도착한다
-  await fulfillAll(page, { clin: stuck.clin }, aiReply('늦게옴')); await fulfillAll(page, { report: again.report }, aiReply('다시'));
-  const mid = await page.evaluate(() => ({ busy: Object.keys(_aiBusy), clin: AI_HISTORY.clinical.ant.results.filter(r => r.model !== 'error').length, clinLoading: !!document.querySelector('#aiClin_ant .ai-loading'), tRep: TRAINER_ONLY.finalReport }));
-  await fulfillAll(page, { clin: again.clin }, aiReply('다시')); await fulfillAll(page, { report: stuck.report }, aiReply('늦게옴'));
-  const fin = await page.evaluate(() => ({ busy: Object.keys(_aiBusy), clin: AI_HISTORY.clinical.ant.results.map(r => r.text.split('\n')[1]), raw: TRAINER_ONLY.clinical.ant.raw,
-    rep: AI_HISTORY.report.results.map(r => r.text.split('\n')[1]), tRep: TRAINER_ONLY.finalReport, repLoading: !!document.querySelector('#aiReportContent .ai-loading') }));
-  assert.deepEqual([mid.busy, mid.clin, mid.clinLoading], [['clin_ant'], 1, true], '새 요청에 밀려난 예전 응답이 기록되거나, 새 요청의 로딩 표시·기다림 표시를 건드림 ' + JSON.stringify(mid)); assert.match(mid.tRep, /다시 트레이너 전용/);
-  assert.deepEqual([fin.busy, fin.clin, fin.rep, fin.repLoading], [[], ['첫번째 개선 내용', '다시 개선 내용'], ['첫번째 요약', '다시 요약'], false], '밀려난 예전 응답이 기록됨 ' + JSON.stringify(fin));
+  const ol0 = await page.evaluate(fire => { Object.keys(_aiBusy).forEach(b => { _aiBusy[b].t -= AI_BUSY_MAX_MS + 1000; }); (0, eval)('(' + fire + ')')(); return __ol(); }, AI_FIRE.toString()); // 한도만큼 시간이 지난 것으로 만든 뒤 다시 누름
+  const again = await ai.take(AI_ALL, 8000);
+  const OLD = Object.assign(aiReply('늦게옴'), { chk: aiOk(JSON.stringify([{ id: 'ant_knee', sel: 0, reason: '늦게옴 사진에서 본 것' }])), sync: aiOk(JSON.stringify({ scale: 1.6, tx: 99, ty: 99, confidence: 'high', note: '늦게옴' })) });
+  const NEW = Object.assign(aiReply('다시'), { sync: aiOk(JSON.stringify({ scale: 1.1, tx: 5, ty: 7, confidence: 'high', note: '다시' })) });
+  const boxes = () => page.evaluate(() => ({ busy: Object.keys(_aiBusy).sort(), narr: AI_HISTORY.narrative.ant.results.filter(r => r.model !== 'error').map(r => r.text), clin: AI_HISTORY.clinical.ant.results.filter(r => r.model !== 'error').map(r => r.text.split('\n')[1]),
+    rep: AI_HISTORY.report.results.filter(r => r.model !== 'error').map(r => r.text.split('\n')[1]), raw: TRAINER_ONLY.clinical.ant.raw, tRep: TRAINER_ONLY.finalReport, ol: __ol(),
+    knee0: document.getElementById('cp_ant_knee_B_0').classList.contains('ci-ai-sug'), knee1: document.getElementById('cp_ant_knee_B_1').title,
+    loading: [document.querySelectorAll('.chk-loading').length, !!document.querySelector('#narr_ant .spin'), !!document.querySelector('#aiClin_ant .ai-loading'), !!document.querySelector('#aiReportContent .ai-loading')].join() }));
+  // 종합 리포트만 새 응답이 먼저 도착하고, 나머지 넷은 예전 응답이 먼저 도착한다
+  await fulfillAll(page, { narr: stuck.narr, clin: stuck.clin, chk: stuck.chk, sync: stuck.sync }, OLD); await fulfillAll(page, { report: again.report }, NEW);
+  const mid = await boxes();
+  await fulfillAll(page, { narr: again.narr, clin: again.clin, chk: again.chk, sync: again.sync }, NEW); await fulfillAll(page, { report: stuck.report }, OLD);
+  const fin = await boxes();
+  assert.deepEqual([mid.busy, mid.narr.length, mid.clin.length, mid.knee0, mid.ol === ol0, mid.loading], [['chk_ant_B', 'clin_ant', 'narr_ant', 'sync_ant'], 1, 1, false, true, '1,true,true,false'],
+    '새 요청에 밀려난 예전 응답이 기록·적용되거나, 새 요청의 로딩 표시·기다림 표시를 건드림 ' + JSON.stringify(mid)); assert.match(mid.tRep, /다시 트레이너 전용/);
+  assert.deepEqual([fin.busy, fin.narr, fin.clin, fin.rep, fin.knee0, fin.loading], [[], ['첫번째 자세 분석 문장.', '다시 자세 분석 문장.'], ['첫번째 개선 내용', '다시 개선 내용'], ['첫번째 요약', '다시 요약'], false, '0,false,false,false'], '밀려난 예전 응답이 기록됨 ' + JSON.stringify(fin));
   assert.match(fin.raw, /다시 관리 내용/); assert.match(fin.tRep, /다시 트레이너 전용/, '더 오래된 응답이 나중에 도착해 새 리포트를 덮음: ' + fin.tRep);
-  return '중복 요청 없음 · 오류 3회 뒤에도 2회 남음 · 실패 화면에는 전송 단추 없음 · 성공 3회에서 멈춤 · 예전 잠금 해제 · 한도 초과 시 버튼 유지 · 끊긴 요청은 3분 뒤 다시 가능(예전 응답은 버림)';
+  assert.match(fin.knee1, /다시 사진/, '새 체크리스트 초안이 적용되지 않음: ' + fin.knee1); assert.notEqual(fin.ol, ol0, '새 겹쳐 보기 맞춤이 적용되지 않음');
+  // 6) 다시 눌렀지만 한도에 걸려 새 요청이 나가지 못했다면, 뒤늦게 온 처음 요청의 답은 버리지 않는다(그것이 유일한 답이다)
+  await page.evaluate(() => { buildClinical('ant', true); }); const slow = await ai.take(['clin']);
+  const blocked = await atLimit(() => { _aiBusy.clin_ant.t -= AI_BUSY_MAX_MS + 1000; buildClinical('ant', true); return { busy: Object.keys(_aiBusy), last: AI_HISTORY.clinical.ant.results.slice(-1)[0].model }; });
+  await page.waitForTimeout(400);
+  assert.deepEqual([blocked, ai.held.length], [{ busy: [], last: 'error' }, 0], '한도 초과인데 요청이 나갔거나, 기다림 표시가 남음 ' + JSON.stringify(blocked));
+  await fulfillAll(page, slow, aiReply('끊겼다온'));
+  const kept = await page.evaluate(() => ({ real: AI_HISTORY.clinical.ant.results.filter(r => r.model !== 'error').map(r => r.text.split('\n')[1]), raw: TRAINER_ONLY.clinical.ant.raw, send: !!document.querySelector('#aiClin_ant [onclick^="sendClinicalToTrainer"]') }));
+  assert.deepEqual([kept.real, kept.send], [['첫번째 개선 내용', '다시 개선 내용', '끊겼다온 개선 내용'], true], '새 요청이 나가지도 못했는데 처음 요청의 답을 버림 ' + JSON.stringify(kept)); assert.match(kept.raw, /끊겼다온 관리 내용/);
+  // 7) 성공한 분석만 세어 3회에서 멈춘다
+  await page.evaluate(() => { generateBeforeNarrative('ant'); }); await fulfillAll(page, await ai.take(['narr']), aiReply('세번째'));
+  const lim = await page.evaluate(() => { generateBeforeNarrative('ant'); buildClinical('ant', true); return { narr: AI_HISTORY.narrative.ant.results.map(r => r.model), clin: AI_HISTORY.clinical.ant.results.filter(r => r.model !== 'error').length, toast: document.getElementById('toastEl').textContent }; });
+  await page.waitForTimeout(500);
+  assert.deepEqual([lim.narr, lim.clin, ai.held.length, await btn('#narr_ant .narr-btn')], [['test-model', 'test-model', 'test-model'], 3, 0, ['분석 한도 도달', true]], '성공 3회 뒤에는 더 보내지 않아야 한다 ' + JSON.stringify(lim)); assert.match(lim.toast, /분석 한도 도달/);
+  return '중복 요청 없음 · 오류 3회 뒤에도 2회 남음 · 실패 화면에는 전송 단추 없음 · 예전 잠금 해제 · 한도 초과 시 버튼 유지 · 끊긴 요청은 3분 뒤 다시 가능(밀려난 예전 응답은 버리고, 새 요청이 못 나갔으면 예전 응답을 씀) · 성공 3회에서 멈춤';
 });
+
