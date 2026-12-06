@@ -2692,7 +2692,7 @@ let currentPhase = 'before';
 // ═══════════════════════════════════════════
 // BUILD INFO (업데이트 시 자동 갱신)
 // ═══════════════════════════════════════════
-const APP_VERSION='v3.0.5-beta';
+const APP_VERSION='v3.0.6-beta';
 const BUILD_TIME='2026-12-06'; // 실제 배포일과 어긋나지 않도록: 표시용 날짜는 lastModifiedDateStr()(서버 최종 수정일)로 자동 산출, 이 상수는 폴백
 
 // ═══════════════════════════════════════════
@@ -2744,6 +2744,11 @@ function showUpdateBanner(newVer){
 // ═══════════════════════════════════════════
 // 새 버전 배포 시 맨 위에 항목 추가
 const CHANGELOG = [
+  {ver:'v3.0.6-beta', date:'2026-12-06', items:[
+    '✉️ AI 분석이 실패한 화면에서는 "트레이너에게 전송" 단추를 감춥니다 — 예전에는 화면에는 오류가 보이는데 누르면 그 전에 받아 둔 분석이 전송됐습니다. "완료 → 트레이너 전송"도 실패한 시도만 있으면 리포트를 새로 생성합니다',
+    '⏳ 초기화한 뒤 다음 회원이 같은 검사에서 체크리스트 AI를 눌렀을 때, 이전 회원의 늦은 응답이 "분석 중" 표시를 지우던 문제를 고쳤습니다',
+    '🔁 응답이 끊긴 줄 알고 다시 눌렀는데 예전 응답이 뒤늦게 도착하면, 그 응답은 쓰지 않습니다(분석 횟수가 한도를 넘거나 오래된 답이 새 답을 덮지 않게)',
+  ]},
   {ver:'v3.0.5-beta', date:'2026-12-06', items:[
     '🔒 AI 분석을 요청해 놓고 응답이 오기 전에 초기화·불러오기를 하면, 늦게 도착한 결과를 쓰지 않습니다 — 예전에는 이전 회원의 AI 분석·종합 리포트가 다음 회원의 트레이너 전용 기록에 들어가 그 이름으로 저장·전송될 수 있었습니다. 체크리스트 AI 초안, 겹쳐 보기 AI 맞춤, "완료 → 트레이너 전송"도 같습니다',
     '🔄 응답을 기다리는 사이에 그 사진을 다시 찍거나 재분석·점 편집을 하면, 이전 사진 기준으로 온 AI 결과는 버리고 "다시 눌러 주세요"라고 알립니다. 사진을 다시 찍으면 이전 사진에 맞춰 둔 겹쳐 보기 보정과, 확정하지 않은 AI 체크리스트 초안 표시도 지웁니다(직접 확정한 체크는 그대로)',
@@ -5103,6 +5108,8 @@ let _sessEpoch=0; // 기기를 비울 때마다(초기화·불러오기) 하나�
 //  · changed() — 같은 검사지만 요청에 쓴 사진이나 좌표가 바뀌었다(재촬영·재분석·점 편집) → 결과를 버리고 다시 하라고 알린다.
 // 상자 하나(box)는 응답을 기다리는 요청을 하나만 둔다 — 로딩 중에 버튼을 또 누르면 같은 분석이 두 번 나가고 남은 횟수만 줄었다.
 // 다만 기다림에는 끝이 있다: 재시도와 대체 모델까지 다 써도 3분 남짓이면 끝나므로, 그보다 오래된 요청은 응답이 끊긴 것으로 보고 다시 누를 수 있게 한다.
+//  · superseded() — 그렇게 같은 상자에서 새 요청이 나간 뒤에, 끊긴 줄 알았던 예전 요청의 응답이 뒤늦게 왔다 → 조용히 버린다.
+//                   (둘 다 쓰면 분석 횟수 한도를 넘기고, 더 오래된 답이 나중에 도착해 새 답과 트레이너 전송용 기록을 덮는다)
 let _aiSeq=0; const _aiBusy={}, AI_BUSY_MAX_MS=200000;
 function _aiWaiting(box){ const b=_aiBusy[box]; return !!b&&Date.now()-b.t<AI_BUSY_MAX_MS; }
 function _aiTicket(box,slots){
@@ -5111,6 +5118,7 @@ function _aiTicket(box,slots){
   const snap=(slots||[]).map(([tid,slot])=>{ const s=SHOTS[tid]?.[slot]; return [tid,slot,s,s&&s._ld,s&&s.pose,s&&s._pe]; });
   return {
     gone:()=>ep!==_sessEpoch,
+    superseded:()=>ep===_sessEpoch&&!(_aiBusy[box]&&_aiBusy[box].id===my),
     changed:()=>snap.some(([tid,slot,s,ld,pose,pe])=>{ const c=SHOTS[tid]?.[slot]; return c!==s||(!!c&&(c._ld!==ld||c.pose!==pose||c._pe!==pe)); }),
     done:()=>{ if(_aiBusy[box]&&_aiBusy[box].id===my)delete _aiBusy[box]; },
   };
@@ -5676,10 +5684,12 @@ async function autoFillChecklist(tid, slot){
   // 이 사진에 대한 요청은 한 번에 하나만. 응답이 왔을 때 사진·좌표가 요청할 때 그대로인지도 이 표로 확인한다.
   const _tk=_aiTicket(`chk_${tid}_${slot}`,[[tid,slot]]);
   if(!_tk){ toast(AI_BUSY_MSG); return; }
-  const _liId=`chkLoad_${tid}_${slot}`, _rmLoad=()=>{ const li=document.getElementById(_liId); if(li)li.remove(); };
+  // 로딩 표시는 '이 요청이 넣은 것'만 지운다. 예전에는 id로 찾아 지워서, 초기화 뒤 다음 회원이 같은 검사에서 보낸 새 요청의 표시를
+  // 이전 회원의 늦은 응답이 지웠다(새 요청은 진행 중인데 화면에는 아무 표시가 없음).
+  let _li=null; const _liId=`chkLoad_${tid}_${slot}`, _rmLoad=()=>{ if(_li){ _li.remove(); _li=null; } };
   // 기다리는 사이에 상태가 바뀌었으면 결과를 쓰지 않는다 — 초기화·불러오기: 조용히 / 재촬영·재분석·점 편집: 알리고.
   // (예전: AI가 본 것은 이전 사진인데, 그 초안이 새 사진의 체크리스트나 초기화한 빈 체크리스트에 표시됐다)
-  const _drop=()=>{ if(_tk.gone()){ _rmLoad(); return true; } if(_tk.changed()){ _rmLoad(); toast(AI_STALE_MSG); return true; } return false; };
+  const _drop=()=>{ if(_tk.gone()||_tk.superseded()){ _rmLoad(); return true; } if(_tk.changed()){ _rmLoad(); toast(AI_STALE_MSG); return true; } return false; };
   try{
     // Rate limit check — 체크리스트 API 호출도 카운트에 포함 (재분석 시 재과금 방지용 아님, 폴백 트리거)
     if(!checkAndIncrement('체크리스트: '+tid+'/'+slot)){
@@ -5691,8 +5701,8 @@ async function autoFillChecklist(tid, slot){
     const bd=document.getElementById(`cib_${tid}_${slot}`);
     const hd=document.getElementById(`cih_${tid}_${slot}`);
     if(hd&&bd){hd.classList.add('open');bd.classList.add('open')}
-    _rmLoad();
-    if(bd) bd.insertAdjacentHTML('afterbegin',`<div id="${_liId}" class="chk-loading" style="padding:8px;font-size:12px;color:var(--tx3);display:flex;align-items:center;gap:8px"><div class="spin" style="width:16px;height:16px;border-width:2px"></div>AI가 사진을 분석하여 체크리스트를 채우는 중...</div>`);
+    document.getElementById(_liId)?.remove(); // 응답이 끊긴 예전 요청이 남긴 표시가 있으면 치운다
+    if(bd){ bd.insertAdjacentHTML('afterbegin',`<div id="${_liId}" class="chk-loading" style="padding:8px;font-size:12px;color:var(--tx3);display:flex;align-items:center;gap:8px"><div class="spin" style="width:16px;height:16px;border-width:2px"></div>AI가 사진을 분석하여 체크리스트를 채우는 중...</div>`); _li=bd.firstElementChild; }
 
     // Compress canvas to base64 for API
     const tc=document.createElement('canvas');
@@ -5777,7 +5787,7 @@ async function autoFillChecklist(tid, slot){
 
   }catch(err){
     _rmLoad();
-    if(_tk.gone())return; // 초기화한 뒤에 난 오류 — 알릴 것도, 채울 초안도 없다
+    if(_tk.gone()||_tk.superseded())return; // 초기화한 뒤(또는 새 요청에 밀려난 뒤)에 난 오류 — 알릴 것도, 채울 초안도 없다
     const errMsg=err?.name==='AbortError'?'시간 초과 (45초)':err?.message||String(err);
     console.warn('Checklist AI error:',err);
     toast(`AI 체크리스트 오류: ${errMsg.slice(0,50)} — 포즈 기반 자동 판정으로 대체`);
@@ -5881,7 +5891,7 @@ ${AI_METRIC_RULES}
   const _tk=_aiTicket('narr_'+tid,[[tid,'B']]);
   if(!_tk){ toast(AI_BUSY_MSG); return; }
   // 초기화·불러오기: 조용히 버린다(상자도 이미 지워졌다) / Before 재촬영·재분석·점 편집: 로딩 표시를 걷고 알린다
-  const _drop=()=>{ if(_tk.gone())return true; if(_tk.changed()){ renderNarrativeBox(tid,false); toast(AI_STALE_MSG); return true; } return false; };
+  const _drop=()=>{ if(_tk.gone()||_tk.superseded())return true; if(_tk.changed()){ renderNarrativeBox(tid,false); toast(AI_STALE_MSG); return true; } return false; };
   try{
     const _pw=getAppPw();
     if(!_pw){
@@ -5929,7 +5939,7 @@ ${AI_METRIC_RULES}
     hist.active=hist.results.length-1;
     renderNarrativeBox(tid,false);
   }catch(e){
-    if(_tk.gone())return; // 초기화한 뒤에 난 오류 — 새 검사 화면에 이전 요청의 오류를 띄우지 않는다
+    if(_tk.gone()||_tk.superseded())return; // 초기화한 뒤(또는 새 요청에 밀려난 뒤)에 난 오류 — 지금 화면에 예전 요청의 오류를 띄우지 않는다
     hist.results.push({text:'네트워크 오류: '+(e?.message||e),ts:Date.now(),model:'error'});
     hist.active=hist.results.length-1;
     renderNarrativeBox(tid,false);
@@ -6649,7 +6659,7 @@ async function completeAndSendToTrainer(){
   try{
     // 1) 아직 종합 리포트가 없으면 먼저 생성 (이미 생성 중이면 그 응답을 기다린다 — 같은 리포트를 두 번 요청하지 않는다)
     const _ep=_sessEpoch;
-    if(!AI_HISTORY.report.results.length){
+    if(!_aiUsed(AI_HISTORY.report)){ // 실패한 시도만 남아 있는 것도 '리포트 없음'이다(예전: 오류 기록이 하나 있으면 생성을 건너뛰고 빈 리포트를 보냈다)
       if(_aiWaiting('report'))await _aiIdle('report'); else await genAIReport();
     }
     // 기다리는 사이에 초기화·불러오기로 검사가 바뀌었으면 보내지 않는다(처음에 읽어 둔 이전 회원 이름으로 빈 리포트가 나간다)
@@ -6904,7 +6914,7 @@ async function aiSyncImages(tid){
   if(btn){btn.disabled=true;btn.textContent='AI 분석 중...'}
   toast('AI가 두 사진의 신체 기준점을 분석합니다...');
 
-  const _drop=()=>{ if(_tk.gone())return true; if(_tk.changed()){ toast(AI_STALE_MSG); return true; } return false; };
+  const _drop=()=>{ if(_tk.gone()||_tk.superseded())return true; if(_tk.changed()){ toast(AI_STALE_MSG); return true; } return false; };
   try{ // 여기서부터는 어디서 끝나든 finally 가 표를 반납하고 버튼을 되돌린다
   // Compress both images
   function compressImg(canvas, maxW=480){
@@ -7007,10 +7017,10 @@ ty: After 좌표계에서 Before를 이동시킬 Y 오프셋 (px, 원본 After �
 
   }catch(err){
     console.error('AI sync error:', err);
-    if(!_tk.gone())toast('AI 싱크 실패: '+err.message+' — 수동 조정을 사용해주세요.');
+    if(!_tk.gone()&&!_tk.superseded())toast('AI 싱크 실패: '+err.message+' — 수동 조정을 사용해주세요.');
   }finally{
-    _tk.done();
-    if(btn){btn.disabled=false;btn.innerHTML='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg> AI 자동 싱크';}
+    const _sup=_tk.superseded(); _tk.done(); // 새 요청에 밀려난 경우, 단추는 그 새 요청이 잠가 둔 것이므로 건드리지 않는다
+    if(btn&&!_sup){btn.disabled=false;btn.innerHTML='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2L2 7l10 5 10-5-10-5zM2 17l10 5 10-5M2 12l10 5 10-5"/></svg> AI 자동 싱크';}
   }
 }
 
@@ -7934,7 +7944,7 @@ ${AI_METRIC_RULES}
   if(!_tk){ toast(AI_BUSY_MSG); return; }
   // 초기화·불러오기: 조용히 버린다 — 이전 회원의 분석을 다음 회원의 트레이너 전용 기록(TRAINER_ONLY)에 쓰지 않는다.
   // 재촬영·재분석·점 편집: 로딩 표시를 걷고 알린다(분석에 인용된 수치가 지금 화면의 수치와 다르다).
-  const _drop=()=>{ if(_tk.gone())return true; if(_tk.changed()){ renderClinicalBox(tid); toast(AI_STALE_MSG); return true; } return false; };
+  const _drop=()=>{ if(_tk.gone()||_tk.superseded())return true; if(_tk.changed()){ renderClinicalBox(tid); toast(AI_STALE_MSG); return true; } return false; };
   try{
     let _pw=getAppPw();
     if(!_pw){
@@ -7977,7 +7987,7 @@ ${AI_METRIC_RULES}
     TRAINER_ONLY.clinical[tid]={...sections, raw:text, testTitle};
     renderClinicalBox(tid);
   }catch(e){
-    if(_tk.gone())return; // 초기화한 뒤에 난 오류 — 새 검사에 이전 요청의 오류를 남기지 않는다
+    if(_tk.gone()||_tk.superseded())return; // 초기화한 뒤(또는 새 요청에 밀려난 뒤)에 난 오류 — 예전 요청의 오류를 남기지 않는다
     const msg=e?.message||String(e);
     hist.results.push({text:msg,sections:{improved:'⚠️ 생성 오류\n\n'+msg,maintain:'',prescription:'',message:''},testTitle,ts:Date.now(),model:'error'});
     hist.active=hist.results.length-1;
@@ -8015,6 +8025,11 @@ function renderClinicalBox(tid, loading){
     bodyHtml=`<div class="ai-loading"><div class="spin"></div><span>AI 분석 중...</span></div>`;
   } else if(attempts===0){
     bodyHtml=`<div style="font-size:12px;color:var(--tx3);padding:8px 0">버튼을 눌러 AI Clinical Analysis를 생성하세요. (검사당 최대 ${AI_MAX_ATTEMPTS}회)</div>`;
+  } else if(!_aiReal(active)){
+    // 실패한 시도: 오류 내용만 보여 준다. 전송 단추는 두지 않는다 — 누르면 화면의 오류가 아니라 그 전에 받아 둔 분석이 전송됐다.
+    const errHtml = active?.sections?.improved ? renderMD(active.sections.improved) : '<p style="font-size:12px;color:var(--tx3)">분석에 실패했습니다</p>';
+    bodyHtml=`<div class="ai-md">${errHtml}</div>
+      <div class="ai-fail-note" style="margin-top:8px;font-size:11px;color:var(--tx3);line-height:1.5">이 시도는 실패했습니다(분석 횟수에 들어가지 않습니다). ${_aiUsed(hist)?'다시 분석하거나 ◀ ▶ 로 이전 결과를 선택하세요.':'잠시 뒤 다시 눌러 주세요.'}</div>`;
   } else {
     const improvedHtml = active.sections?.improved ? renderMD(active.sections.improved) : '<p style="font-size:12px;color:var(--tx3)">데이터 없음</p>';
     bodyHtml=`<div class="ai-md">${improvedHtml}</div>
@@ -8285,7 +8300,7 @@ ${AI_METRIC_RULES}
   if(!_tk){ toast(AI_BUSY_MSG); return; }
   // 초기화·불러오기: 조용히 버린다 — 이전 회원의 리포트를 다음 회원의 트레이너 전용 기록(TRAINER_ONLY.finalReport)에 쓰지 않는다.
   // 재촬영·재분석·점 편집: 로딩 표시를 걷고 알린다(리포트에 인용된 수치가 지금 기록과 다르다).
-  const _drop=()=>{ if(_tk.gone()){ if(!_aiWaiting('report'))renderReportBox(false); return true; } if(_tk.changed()){ renderReportBox(false); toast(AI_STALE_MSG); return true; } return false; };
+  const _drop=()=>{ if(_tk.gone()){ if(!_aiWaiting('report'))renderReportBox(false); return true; } if(_tk.superseded())return true; if(_tk.changed()){ renderReportBox(false); toast(AI_STALE_MSG); return true; } return false; };
   try{
     let _pw=getAppPw();
     if(!_pw){
@@ -8343,6 +8358,7 @@ ${AI_METRIC_RULES}
     toast('AI 리포트 생성 완료');
   }catch(e){
     if(_tk.gone()){ if(!_aiWaiting('report'))renderReportBox(false); return; } // 초기화한 뒤에 난 오류 — 새 검사에 이전 요청의 오류를 남기지 않는다
+    if(_tk.superseded())return;                                                 // 새 요청에 밀려난 뒤에 난 오류
     const msg=e?.message||String(e);
     hist.results.push({text:'오류: '+msg,clientPart:'⚠️ 생성 오류\n\n'+msg,trainerPart:'',ts:Date.now(),model:'error'});
     hist.active=hist.results.length-1;
@@ -8378,6 +8394,10 @@ function renderReportBox(loading){
     bodyHtml=`<div class="ai-loading"><div class="spin"></div><span>AI 리포트 생성 중...</span></div>`;
   } else if(attempts===0){
     bodyHtml=`<p style="font-size:13px;color:var(--tx3)">버튼을 눌러 AI 종합 분석을 생성하세요. (최대 ${AI_MAX_ATTEMPTS}회)</p>`;
+  } else if(!_aiReal(active)){
+    // 실패한 시도: 오류 내용만 보여 준다(전송 단추 없음 — 위 개선 분석 상자와 같은 이유)
+    bodyHtml=`<div class="ai-md">${renderMD((active&&active.clientPart)||'생성에 실패했습니다')}</div>
+      <div class="ai-fail-note" style="margin-top:8px;font-size:11px;color:var(--tx3);line-height:1.5">이 시도는 실패했습니다(생성 횟수에 들어가지 않습니다). ${_aiUsed(hist)?'다시 생성하거나 ◀ ▶ 로 이전 결과를 선택하세요.':'잠시 뒤 다시 눌러 주세요.'}</div>`;
   } else {
     bodyHtml=`<div class="ai-md">${renderMD(active.clientPart)}</div>
       <div style="margin-top:14px;padding:10px 12px;background:#f0f9ff;border:1px dashed #93c5fd;border-radius:10px">
