@@ -21,9 +21,13 @@ exports['PDF 리포트: 표지 점수·변화 문구·검사별 판정이 화면
   const r = await page.evaluate(async dump => {
     startAnalysis('full');
     const img = await __load('/_cache/img/front.jpg');
-    await __upload('ant', 'B', __frame(img)); await __upload('ant', 'A', __frame(img)); await __upload('post', 'B', __frame(img)); // 후면은 Before만 — 점수 비교에서 빠져야 한다
+    await __upload('ant', 'B', __frame(img)); await __upload('ant', 'A', __frame(img));
     __asLive('ant', 'B', [{ shoulderTilt: -5.6, spineAngle: -0.4 }, { shoulderTilt: -5.2, spineAngle: -0.6 }, { shoulderTilt: -5.9, spineAngle: -0.2 }]);
     __asLive('ant', 'A', [{ shoulderTilt: -1.2, spineAngle: -0.3 }, { shoulderTilt: -0.8, spineAngle: -0.5 }, { shoulderTilt: -1.5, spineAngle: -0.1 }]);
+    const p0 = pairedScores();
+    // 후면은 Before만 찍는다(조금 기울인 사진 — 같은 이름의 지표 '어깨 높이'를 갖는다) → 전후 점수 비교에는 섞이면 안 된다
+    await __upload('post', 'B', __frame(img, { rot: 2 }));
+    const p1 = pairedScores(), pairStable = { b0: p0.pairB, a0: p0.pairA, d0: p0.delta, b1: p1.pairB, a1: p1.pairA, d1: p1.delta, n0: p0.n, n1: p1.n, full0: p0.scoreB, full1: p1.scoreB, aggDiffers: Math.abs(p0.aggB.shoulderTilt - p1.aggB.shoulderTilt) > 1e-6 };
     document.getElementById('cName').value = '홍<i>길동</i>'; document.getElementById('cTrainer').value = '정인재';
     showPhase('result'); renderResult();
     const tc = document.getElementById('trainerComment'); if (tc) tc.value = '첫 줄 <b>굵게</b>\n둘째 줄';
@@ -34,7 +38,7 @@ exports['PDF 리포트: 표지 점수·변화 문구·검사별 판정이 화면
     const blob = doc.output('blob'), head = new TextDecoder().decode(new Uint8Array(await blob.slice(0, 5).arrayBuffer()));
     const ps = pairedScores(), dt = scoreDeltaText(ps), bm = shotMetrics('ant', 'B'), am = shotMetrics('ant', 'A');
     return { texts, els, pages: doc.getNumberOfPages(), size: blob.size, head, filename, shots,
-      ps: { b: ps.pairB, a: ps.pairA, all: ps.scoreB, n: ps.n }, dt: dt && dt.txt,
+      ps: { b: ps.pairB, a: ps.pairA, all: ps.scoreB, n: ps.n }, dt: dt && dt.txt, pairStable,
       cellB: shotShow('ant', 'B', 'shoulderTilt', bm.shoulderTilt).cell, cellA: shotShow('ant', 'A', 'shoulderTilt', am.shoulderTilt).cell,
       chg: mChange('shoulderTilt', bm.shoulderTilt, am.shoulderTilt, shotUncert('ant', 'B', 'shoulderTilt'), shotUncert('ant', 'A', 'shoulderTilt')).txt,
       name: mName('shoulderTilt'), hero: document.getElementById('rsHero').innerText.replace(/\s+/g, ' '), injected: document.querySelectorAll('#cName ~ i').length };
@@ -44,8 +48,12 @@ exports['PDF 리포트: 표지 점수·변화 문구·검사별 판정이 화면
   const cover = r.texts[0], body = r.texts.slice(1).join(' ');
   // 표지 = 화면의 점수 영역과 같은 숫자·같은 문구
   assert.ok(r.ps.n > 0 && r.ps.a !== null, '짝 비교 점수가 있어야 의미 있는 검사');
-  assert.ok(cover.includes('BEFORE') && cover.includes('AFTER'), cover);
-  assert.ok(cover.includes(String(r.ps.b)) && cover.includes(String(r.ps.a)), `표지에 ${r.ps.b} → ${r.ps.a} 가 있어야 한다: ${cover}`);
+  // Before에만 있는 검사(후면)를 더 찍어도 전후 비교 점수는 그대로여야 한다(전체 항목 집계는 달라진다)
+  const st = r.pairStable; assert.ok(st.aggDiffers, '후면 사진이 전체 집계에는 들어가야 의미 있는 검사');
+  assert.deepEqual([st.b1, st.a1, st.d1, st.n1], [st.b0, st.a0, st.d0, st.n0], `Before에만 있는 검사가 전후 점수를 바꿈: ${JSON.stringify(st)}`);
+  // 표지의 숫자는 이름표 바로 옆에서 확인한다(날짜 같은 다른 숫자와 우연히 맞는 것을 피함)
+  assert.match(cover, new RegExp(`BEFORE\\s*${r.ps.b}\\s*[가-힣]`), cover); assert.match(cover, new RegExp(`AFTER\\s*${r.ps.a}\\s*[가-힣]`), cover);
+  if (r.ps.all !== r.ps.b) assert.match(cover, new RegExp(`Before 전체 항목 기준 점수는 ${r.ps.all}점`), '전체 항목 점수가 다르면 표지에 따로 적는다');
   assert.ok(cover.includes(r.dt), `표지 변화 문구 = 화면 문구(${r.dt}): ${cover}`); assert.ok(r.hero.includes(r.dt), '화면도 같은 문구');
   // 본문 = 화면과 같은 판정 칸
   assert.ok(body.includes(r.name) && body.includes(r.cellB) && body.includes(r.cellA) && body.includes(r.chg), `본문에 ${r.name} / ${r.cellB} / ${r.cellA} / ${r.chg}: ${body.slice(0, 600)}`);

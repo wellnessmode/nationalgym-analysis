@@ -1310,10 +1310,13 @@ function repStat(series,seg,thr,how){
 function levelMin(v,ok,warn){ return v>=ok?'ok':v>=warn?'warn':'bad'; }
 function levelMax(v,ok,warn){ return v<=ok?'ok':v<=warn?'warn':'bad'; }
 
+// 분석 방식 세대. 4 = 반복별 정점 기준 통계 + 누운 몸통 방향 기준 다리 각(v3.0.1).
+// 저장된 결과의 v 가 이보다 낮으면 값(values)을 지금 지표로 쓰지 않는다(예: v3 의 다리 올리기는 일어나 앉으면 부풀었다).
+NGM.MOTION_V=4;
 // frames:[{t(ms),lm}] · opt:{aspect, roll, reps(라이브 카운트), romAdj(연령 보정°)}
 NGM.analyzeMotion=function(tid,frames,opt){
   opt=opt||{}; const aspect=opt.aspect||1, adj=opt.romAdj||0;
-  const R={v:3,tid,dur:+(frames.length?frames[frames.length-1].t/1000:0).toFixed(1),n:frames.length,reps:opt.reps||0,aspect:+aspect.toFixed(4),metrics:[],values:{},events:[],summary:''};
+  const R={v:NGM.MOTION_V,tid,dur:+(frames.length?frames[frames.length-1].t/1000:0).toFixed(1),n:frames.length,reps:opt.reps||0,aspect:+aspect.toFixed(4),metrics:[],values:{},events:[],summary:''};
   if(frames.length<10)return R;
   const F=frames.map(f=>toIso(NGM.normalizeView(f.lm,tid).lm,aspect,opt.roll||0));
   const sec=i=>+(frames[clamp(i,0,frames.length-1)].t/1000).toFixed(1);
@@ -1534,25 +1537,27 @@ NGM.score=function(map,opt){
 };
 // Before→After 변화 판정. 측정 오차(최소검출변화 = 1.96·√(uB²+uA²)) 안이면 '변화 없음'.
 // 가동범위(큰 값)가 아닌 지표는 '정상 범위 안에서의 움직임'을 변화로 치지 않는다 — 판정이 그 범위를 똑같이 정상으로 보기 때문.
-//  · 한쪽 방향 지표(max·min): 두 값을 정상 범위의 경계로 당겨 놓고 비교한다(eff).
-//    귀가 어깨보다 뒤에 있는 −14° → −2°, 무릎 간격 +15% → +2% 는 둘 다 정상이지 '악화'가 아니다. 10° → −14° 도 '24° 개선'이 아니라 경계(9°)까지의 1°다.
-//  · 좌우 기울기(absmax): 화면에 보이는 판정이 둘 다 정상이면 변화 없음. 한쪽이라도 정상 밖이면 실제 차이로 본다(6° → 1° 는 5° 개선).
-//  delta 는 화면에 보여 줄 실제 차이, eff 는 판정에 쓴 차이.
-// verdict: better | worse | same | flip(기운 쪽이 반대로 바뀜 — 크기는 비슷) | na
+//  · 화면에 보이는 판정(오차 감안)이 Before·After 둘 다 정상이면 → 변화 없음(bothOk).
+//    귀가 어깨보다 뒤에 있는 −14° → −2°, 무릎 간격 +15% → +2% 는 둘 다 정상이지 '악화'가 아니다.
+//  · 한쪽이라도 정상 밖이면 → 실제 차이(delta)가 최소검출변화를 넘을 때 개선·악화.
+//    (경계까지의 거리만 재면 '주의 → 정상'으로 바뀐 30° → 10° 가 "변화 없음"이 되어 표의 판정과 어긋난다.)
+//  · 좌우 기울기에서 크기는 비슷한데 기운 쪽만 반대로 바뀌었고 판정 단계도 같으면 → flip(방향 바뀜). 점수에는 변화 없음과 같게 쓴다.
+// verdict: better | worse | same | flip | na.  bothOk: 둘 다 정상이라서 same 인지(안내 문구용).
 NGM.change=function(key,before,after,uB,uA,opt){
   const d=NGM.DEF[key]; if(!d||typeof before!=='number'||typeof after!=='number'||!isFinite(before)||!isFinite(after))return {verdict:'na',delta:null,mdc:null};
   const ub=uB==null?d.sem:Math.max(uB,d.sem*0.6), ua=uA==null?d.sem:Math.max(uA,d.sem*0.6);
   const mdc=1.96*Math.sqrt(ub*ub+ua*ua);
-  const rom=!!ROM_KEYS[key], ok=d.ok+((opt&&opt.romAdj&&rom)?opt.romAdj:0);
-  let delta, eff, good;
-  if(d.kind==='min'){ delta=after-before; eff=rom?delta:Math.min(after,ok)-Math.min(before,ok); good=eff; }
-  else if(d.kind==='absmax'){ delta=Math.abs(after)-Math.abs(before);
-    const bothOk=NGM.judge(key,before,{u:uB==null?undefined:uB}).level==='ok'&&NGM.judge(key,after,{u:uA==null?undefined:uA}).level==='ok';
-    eff=bothOk?0:delta; good=-eff; }
-  else { delta=after-before; eff=Math.max(after,ok)-Math.max(before,ok); good=-eff; }
+  const rom=!!ROM_KEYS[key], adj=(opt&&opt.romAdj)||0;
+  const lvB=NGM.judge(key,before,{u:uB==null?undefined:uB,romAdj:adj}).level, lvA=NGM.judge(key,after,{u:uA==null?undefined:uA,romAdj:adj}).level;
+  const bothOk=!rom&&lvB==='ok'&&lvA==='ok';
+  let delta, good;
+  if(d.kind==='min'){ delta=after-before; good=delta; }
+  else if(d.kind==='absmax'){ delta=Math.abs(after)-Math.abs(before); good=-delta; }
+  else { delta=after-before; good=-delta; }
+  const eff=bothOk?0:delta;
   let verdict=Math.abs(eff)<mdc?'same':(good>0?'better':'worse');
-  if(verdict==='same'&&d.kind==='absmax'&&d.signed&&before*after<0&&Math.abs(before)>ok&&Math.abs(after)>ok&&Math.abs(after-before)>=mdc)verdict='flip';
-  return {delta,eff,mdc,verdict};
+  if(verdict==='same'&&!bothOk&&lvB===lvA&&d.kind==='absmax'&&d.signed&&before*after<0&&Math.abs(after-before)>=mdc)verdict='flip';
+  return {delta,eff,mdc,verdict,bothOk,lvB,lvA};
 };
 
 // ───────────────────────── 6. 기기 기울기 (중력) ─────────────────────────
@@ -1610,10 +1615,10 @@ NGM.medianPose=function(sets){
 // 거리: 몸 크기(뼈 길이로 추정한 키)가 영상 높이의 46~74%. 폰을 세로로 든 일반 카메라 기준 약 2~3m.
 //  더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다. 모델은 사람 영역을 잘라 256×256으로 줄여서 보므로,
 //  화면을 더 크게 채운다고 인식이 정밀해지지 않는다. 누운 검사는 몸이 영상의 긴 변을 따라 눕는다(긴 변의 60~98%).
-// 정지: 최근 0.4초 동안 핵심 관절이 제자리에서 흩어진 정도(관절별 위치 표준편차의 평균)가 키의 0.45% 미만.
+// 정지: 최근 0.4초 동안 핵심 관절의 이동 속도가 초당 키의 4% 미만(약 초속 7cm), 위치 흩어짐이 키의 0.9% 미만.
 //  예전 기준(프레임 사이 이동량)은 프레임률에 따라 달라졌다 — 초당 30장 기기에서는 초속 30cm로 움직여도 통과.
-//  0.45% = 예전 기준과 같은 수준의 인식 떨림은 허용하되, 실제 이동은 프레임률과 무관하게 초속 약 7cm에서 막는다(잠정값).
-NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillSpread:0.0045,stillWin:400,boneCv:0.10,sideYawMax:0.22,resetShift:0.02};
+//  속도는 창의 앞·뒤 절반 평균 위치 차이로 재므로 프레임마다 튀는 인식 떨림에는 둔하고 실제 이동에는 민감하다(잠정값).
+NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillSpeed:0.04,stillSpreadMax:0.009,stillHeadK:1.5,stillWin:400,boneCv:0.10,sideYawMax:0.22,resetShift:0.02};
 // 몸 크기 추정: 몸통(어깨 중점→골반 중점)·허벅지·정강이 길이를 키 대비 표준 비율로 나눈 값들 가운데 둘째로 큰 값.
 //  카메라 쪽으로 향한 뼈는 짧게 찍히므로 큰 쪽을 믿되, 하나가 튀는 것은 걸러낸다. 반환: 키 / 영상 높이 (자세·방향과 무관).
 //  '필요 관절의 세로 범위'로 재면 숙인 자세(전굴)나 코·발목을 안 쓰는 검사에서 같은 거리라도 값이 달라진다.
@@ -1695,18 +1700,30 @@ NGM.gate=function(a){
   // 가만히 서 있어도 흔들리고, 겹쳐 보이는 좌우 어깨·골반 사이 거리는 0에 가까워 변동률이 터진다.
   const hist=a.hist||[], ht=(a.histT&&a.histT.length===hist.length)?a.histT:null;
   const CORE0=[11,12,23,24,25,26,27,28].filter(i=>req.indexOf(i)>=0), CORE=CORE0.length>=3?CORE0:[11,12,23,24,25,26,27,28];
-  // 정지 창: 시각이 있으면 최근 0.4초(프레임이 드문 기기는 최근 4장), 없으면 최근 10장.
-  let win=hist.slice(-10), ready=hist.length>=6;
+  // 정지 창: 시각이 있으면 최근 0.4초(프레임이 드문 기기는 최근 4장), 없으면 최근 10장(초당 30장으로 가정).
+  let win=hist.slice(-10), wt=null, ready=hist.length>=6;
   if(ht){ const tN=ht[ht.length-1]; let k=ht.length-1; while(k>0&&tN-ht[k-1]<=G.stillWin)k--;
     if(ht.length-k<4)k=Math.max(0,ht.length-4);
-    win=hist.slice(k); const span=tN-ht[k]; ready=win.length>=3&&span>=G.stillWin*0.6&&span<=1600; }
-  let still=false, spread=null;
-  if(ready){ const ref=size0||0.6;
-    const grp=ids=>{ let sum=0,c=0; ids.forEach(i=>{ const ps=win.map(f=>f[i]).filter(p=>p&&(p.visibility||0)>.5); if(ps.length>=3){ sum+=Math.hypot(sd(ps.map(p=>p.x*asp))||0,sd(ps.map(p=>p.y))||0); c++; } }); return c?sum/c/ref:null; };
-    spread=grp(CORE);
+    win=hist.slice(k); wt=ht.slice(k); const span=tN-ht[k]; ready=win.length>=4&&span>=G.stillWin*0.6&&span<=1600; }
+  else wt=win.map((_,i)=>i*1000/30);
+  // 정지 = (1) 창의 앞 절반과 뒤 절반의 평균 위치 차이로 본 이동 속도가 초당 키의 4% 미만(약 초속 7cm)
+  //        (2) 창 안에서의 위치 흩어짐이 키의 0.9% 미만(빠르게 왔다 갔다 하는 움직임은 (1)에서 상쇄되므로 따로 막는다)
+  //  절반끼리 평균을 내면 프레임마다 튀는 인식 떨림은 상쇄되고 실제 이동만 남는다. 흩어짐 하나로만 재면 떨림과 느린 이동의
+  //  크기가 비슷해서, 가만히 서 있어도 떨림이 조금 큰 기기에서는 '정지'가 안 나와 촬영이 되지 않는다.
+  let still=false, spread=null, speed=null;
+  if(ready){ const ref=size0||0.6, h=win.length>>1, A=win.slice(0,h), B=win.slice(win.length-h);
+    const dtH=Math.max(1,mean(wt.slice(wt.length-h))-mean(wt.slice(0,h)))/1000; // 두 절반의 중심 시각 차(초)
+    const vis5=p=>p&&(p.visibility||0)>.5;
+    const grp=ids=>{ let sd0=0,dr=0,c=0; ids.forEach(i=>{ const ps=win.map(f=>f[i]).filter(vis5), pa=A.map(f=>f[i]).filter(vis5), pb=B.map(f=>f[i]).filter(vis5);
+        if(ps.length>=3&&pa.length&&pb.length){ sd0+=Math.hypot(sd(ps.map(p=>p.x*asp))||0,sd(ps.map(p=>p.y))||0);
+          dr+=Math.hypot((mean(pb.map(p=>p.x))-mean(pa.map(p=>p.x)))*asp,mean(pb.map(p=>p.y))-mean(pa.map(p=>p.y))); c++; } });
+      return c?{spread:sd0/c/ref,speed:dr/c/ref/dtH}:null; };
+    const body=grp(CORE);
+    if(body){ spread=body.spread; speed=body.speed; still=speed<G.stillSpeed&&spread<G.stillSpreadMax; }
     // 측면 자세 검사는 귀-어깨 관계를 재므로 머리도 멈춰 있어야 한다(몸만 보면 고개를 움직이는 중에도 '정지'로 통과한다).
-    if(tid==='lat'){ const ear=(lm[7]&&lm[8]&&(lm[8].visibility||0)>(lm[7].visibility||0))?8:7; const hs=grp([0,ear]); if(hs!=null)spread=Math.max(spread==null?0:spread,hs); }
-    still=spread!=null&&spread<G.stillSpread; }
+    // 머리는 두 점(코·보이는 쪽 귀)뿐이라 같은 떨림에도 값이 더 출렁인다 → 1.5배 기준으로 따로 본다.
+    if(still&&tid==='lat'){ const ear=(lm[7]&&lm[8]&&(lm[8].visibility||0)>(lm[7].visibility||0))?8:7; const hd=grp([0,ear]);
+      if(hd&&(hd.speed>=G.stillSpeed*G.stillHeadK||hd.spread>=G.stillSpreadMax*G.stillHeadK)){ still=false; spread=hd.spread; speed=hd.speed; } } }
   // wait = 아직 판단할 만큼 프레임이 쌓이지 않음(움직였다는 뜻이 아니다), still = 움직이는 중
   if(!ready)add('wait','그대로 잠시 멈춰 주세요'); else if(!still)add('still','그대로 잠시 멈춰 주세요');
   if(hist.length>=6){ const B=[[11,12],[23,24],[11,23],[12,24],[23,25],[24,26],[25,27],[26,28]].filter(([p,q2])=>CORE.indexOf(p)>=0&&CORE.indexOf(q2)>=0); let cs=0,cn=0;
@@ -1714,7 +1731,7 @@ NGM.gate=function(a){
       if(ls.length>=4){ const m=mean(ls), sdv=sd(ls)||0; if(m>=0.04){ cs+=sdv/m; cn++; } } }); // 화면에서 너무 짧은 뼈는 제외(변동률이 의미 없다)
     if(cn&&cs/cn>G.boneCv)add('unstable','인식이 불안정해요 — 배경과 조명을 확인해 주세요'); }
   // size = 몸 크기(키/영상 높이, 누운 검사는 키/영상 긴 변). span 은 예전 이름(같은 값) — 저장된 촬영 조건·After 거리 비교가 쓴다.
-  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx,spread};
+  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx,spread,speed};
 };
 
 root.NGM=NGM;
@@ -2493,6 +2510,9 @@ const METRIC_LM={shoulderTilt:[11,12],hipTilt:[23,24],spineAngle:[11,12,23,24],h
 const _edited=(s,key)=>!!(s&&s.poseEdited&&(!Array.isArray(s.editedIdx)||!s.editedIdx.length||(METRIC_LM[key]||[]).some(i=>s.editedIdx.indexOf(i)>=0)));
 const hipMarked=s=>!!(s&&s.poseEdited&&Array.isArray(s.editedIdx)&&s.editedIdx.indexOf(23)>=0&&s.editedIdx.indexOf(24)>=0);
 // 반복 촬영의 지표별 값들(2개 이상일 때만). 그 지표의 점을 사람이 고쳤으면 쓰지 않는다.
+// 영상 분석값: 지금 분석 방식(NGM.MOTION_V)으로 만든 결과만 지표로 쓴다.
+// 예전 세대의 값(예: v3.0.0 의 다리 올리기 — 일어나 앉으면 부풀었다)은 화면에 '예전 방식 분석'으로만 보여 준다.
+const motionVals=s=>(s&&s.motion&&s.motion.values&&(s.motion.v||0)>=NGM.MOTION_V)?s.motion.values:null;
 function repVals(s,key){
   const reps=s&&s.meta&&s.meta.reps; if(!reps||reps.length<2||_edited(s,key))return null;
   const vs=reps.map(r=>r&&r.m?r.m[key]:null).filter(v=>typeof v==='number'&&isFinite(v));
@@ -2505,7 +2525,7 @@ function shotMetrics(tid,slot){
   metricsForTest(tid).forEach(k=>{ const vs=repVals(s,k); if(vs)m[k]=NGM.util.med(vs); });
   // 동작 검사: 영상 전체 분석값이 단일 출처(대표 프레임 한 장의 값으로 덮지 않는다).
   // 다만 트레이너가 그 지표의 관절 점을 직접 고쳤고 사진 한 장으로 계산되는 값이면 고친 값을 따른다.
-  if(s.motion&&s.motion.values)Object.keys(s.motion.values).forEach(k=>{ const v=s.motion.values[k]; if(typeof v!=='number'||!isFinite(v))return; if(_edited(s,k)&&typeof m[k]==='number')return; m[k]=v; });
+  { const mv=motionVals(s); if(mv)Object.keys(mv).forEach(k=>{ const v=mv[k]; if(typeof v!=='number'||!isFinite(v))return; if(_edited(s,k)&&typeof m[k]==='number')return; m[k]=v; }); }
   if(!hipMarked(s))delete m.hipTilt; // 골반 높이: 모델 추정점으로는 판정하지 않는다(트레이너가 양쪽 점을 지정했을 때만)
   return m;
 }
@@ -2516,16 +2536,17 @@ const ROLL_SD_UNKNOWN=2.5, ROLL_SD_HANDHELD=1.0;
 function shotUncert(tid,slot,key){
   const d=NGM.DEF[key]; if(!d)return null; const s=SHOTS[tid]?.[slot]; if(!s)return d.sem;
   const meta=s.meta||{};
-  const fromMotion=!!(s.motion&&s.motion.values&&typeof s.motion.values[key]==='number'&&!_edited(s,key));
+  const _mv=motionVals(s), fromMotion=!!(_mv&&typeof _mv[key]==='number'&&!_edited(s,key));
   const vs=fromMotion?null:repVals(s,key);
   let u;
   if(fromMotion)u=d.sem;
   else if(vs){ // 중앙값의 표준오차 ≈ 1.25·표준편차/√n. 하한은 기본값의 0.6배 — 단, 반복 사이에 자세를 풀지 않았다면 같은 자세를 거듭 찍은 것이라 줄여 주지 않는다
-    const noReset=!!(meta.reps&&meta.reps.some(r=>r&&r.noReset));
-    u=Math.max(d.sem*(noReset?1:0.6),1.25*(NGM.util.sd(vs)||0)/Math.sqrt(vs.length)); }
+    // (예전: 기본값 그대로 = 1회 촬영(1.5배)보다 좁아서, 가만히 선 채 세 번 찍힌 사람이 한 번 찍은 사람보다 '기울었다'가 더 쉽게 나왔다)
+    const noReset=!!(meta.reps&&meta.reps.some(r=>r&&r.noReset)), single=(d.tier==='B'||d.tier==='M')?d.sem*1.5:d.sem;
+    u=Math.max(noReset?single:d.sem*0.6,1.25*(NGM.util.sd(vs)||0)/Math.sqrt(vs.length)); }
   else u=(d.tier==='B'||d.tier==='M')?d.sem*1.5:d.sem;                               // 한 번 찍은 작은 각도는 넓게
   if(ROLL_SENSITIVE[key]&&NGM.viewOf(tid)!=='supine'){
-    if(typeof meta.roll!=='number')u=Math.hypot(u,ROLL_SD_UNKNOWN);
+    if(typeof meta.roll!=='number'||meta.rollAll===false)u=Math.hypot(u,ROLL_SD_UNKNOWN); // 기울기를 못 잰 촬영(반복 중 일부 포함)
     else if(meta.mounted===false)u=Math.hypot(u,ROLL_SD_HANDHELD);
   }
   if(meta.gateOk===false&&!fromMotion)u*=1.3;
@@ -2546,13 +2567,14 @@ function shotGrade(tid,slot){
     return G('A','');
   }
   if(m.gateOk===false)return G('C','촬영 조건 미충족'+(m.issue?' — '+m.issue:''));
-  if(!supine&&typeof m.roll!=='number')return G('C','기울기 센서를 쓸 수 없어 폰 수평을 확인하지 못했어요');
+  if(!supine&&(typeof m.roll!=='number'||m.rollAll===false))return G('C',m.rollAll===false&&typeof m.roll==='number'?'반복 촬영 중 일부에서 폰 수평을 확인하지 못했어요':'기울기 센서를 쓸 수 없어 폰 수평을 확인하지 못했어요');
   if(m.mounted===false)return G('C','손에 들고 촬영 — 거치하면 정밀 측정이 됩니다');
   if(m.tracked)return G('B','정지 사진 인식 실패 — 추적 좌표를 사용했어요');
   if(m.fallback)return G('B','예비 인식 엔진 사용 — 거리·정지 같은 촬영 조건을 자동 확인하지 못했어요');
   if(m.mounted!==true)return G('B','거치 여부를 확인하지 못했어요');
   if(STATIC_REPS[tid]&&(m.nRep||1)<2)return G('B','1회 촬영 — 반복 촬영하면 정밀 측정이 됩니다');
   if(m.reps&&m.reps.some(r=>r&&r.noReset))return G('B','반복 촬영 사이에 자세를 풀지 않았어요 — 풀었다 다시 서면 정밀 측정이 됩니다');
+  if(m.reanalyzed==='reduced')return G('B','축소 저장본으로 다시 분석 — 촬영 때 값과 조금 다를 수 있어요');
   return G('A','');
 }
 // 촬영 조건 한 줄 요약(검사 카드·표 아래 표시)
@@ -2574,9 +2596,11 @@ function shotConsistent(tid,slot,key){
 // 종합점수·소견용 집계: 각 검사의 관련 지표만 수집 (Before/After 공통)
 // v3.0: 같은 지표가 두 검사(정면·후면)에 있으면 오차가 작은 쪽에 더 무게를 둔 평균.
 // 예전의 '가장 나쁜 값 채택'은 오차가 섞인 값 가운데 최댓값을 고르는 셈이라 항상 나쁜 쪽으로 치우쳤다.
-function aggregateRelevant(slot){
+// keep(tid): 주면 그 검사만 집계(전후 비교용 — Before·After 둘 다 찍은 검사만)
+function aggregateRelevant(slot,keep){
   const info={};
   TESTS.forEach(t=>{
+    if(keep&&!keep(t.id))return;
     const s=SHOTS[t.id]?.[slot]; if(!s?.pose||!s?.canvas)return;
     const keys=metricsForTest(t.id); if(!keys.length)return;
     const mm=shotMetrics(t.id,slot), gr=shotGrade(t.id,slot);
@@ -2612,15 +2636,18 @@ function compositeScore(map,opt){
 // Before/After 점수는 양쪽에 모두 있는 지표로만 비교한다(한쪽에만 있는 검사가 점수를 흔들지 않게).
 // 측정 오차 안의 차이는 '변화 없음'이므로 점수 비교에서도 Before 값 그대로 둔다 — 오차가 점수 변화로 둔갑하지 않게.
 // 그래서 점수 차이(delta)는 '측정 오차를 넘은 변화'만 반영한다. sig: 그런 변화가 하나라도 있는가.
+// 비교는 '둘 다 찍은 검사'끼리 한다. 지표 이름만 맞추면, Before에만 있는 검사(예: 후면)가 같은 이름의 지표(어깨 높이)에
+// 섞여 들어가 Before 값·오차·방향 일치 여부를 바꾸고, 사진 한 장을 더 찍었다는 이유로 '개선 폭'이 달라진다.
 function pairedScores(){
-  const B=aggregateRelevant('B'), A=aggregateRelevant('A'), pb={}, pa={}, infoA={}; let n=0, sig=false;
-  Object.keys(B).forEach(k=>{
-    if(typeof A[k]!=='number')return;
-    const same=NGM.change(k,B[k],A[k],B._info[k].u,A._info[k].u).verdict==='same';
-    pb[k]=B[k]; pa[k]=same?B[k]:A[k]; infoA[k]=same?B._info[k]:A._info[k];
+  const both=tid=>!!(SHOTS[tid]?.B?.pose&&SHOTS[tid]?.B?.canvas&&SHOTS[tid]?.A?.pose&&SHOTS[tid]?.A?.canvas);
+  const B=aggregateRelevant('B'), A=aggregateRelevant('A'), Bp=aggregateRelevant('B',both), Ap=aggregateRelevant('A',both), pb={}, pa={}, infoB={}, infoA={}; let n=0, sig=false;
+  Object.keys(Bp).forEach(k=>{
+    if(typeof Ap[k]!=='number')return;
+    const _v=NGM.change(k,Bp[k],Ap[k],Bp._info[k].u,Ap._info[k].u,{romAdj:_ageRomAdj()}).verdict, same=_v==='same'||_v==='flip';
+    pb[k]=Bp[k]; pa[k]=same?Bp[k]:Ap[k]; infoB[k]=Bp._info[k]; infoA[k]=same?Bp._info[k]:Ap._info[k];
     if(NGM.DEF[k]&&NGM.DEF[k].w){ n++; if(!same)sig=true; }
   });
-  Object.defineProperty(pb,'_info',{value:B._info,enumerable:false}); Object.defineProperty(pa,'_info',{value:infoA,enumerable:false});
+  Object.defineProperty(pb,'_info',{value:infoB,enumerable:false}); Object.defineProperty(pa,'_info',{value:infoA,enumerable:false});
   const sb=n?compositeScore(pb):null, sa=n?compositeScore(pa):null, sub={};
   Object.keys(SUB_GROUPS).forEach(g=>{ sub[g]={b:compositeScore(pb,{group:g}),a:compositeScore(pa,{group:g})}; });
   return {aggB:B,aggA:A,scoreB:compositeScore(B),scoreA:compositeScore(A),pairB:sb,pairA:sa,sub,n,delta:(sb!=null&&sa!=null)?sa-sb:null,sig};
@@ -2655,8 +2682,8 @@ let currentPhase = 'before';
 // ═══════════════════════════════════════════
 // BUILD INFO (업데이트 시 자동 갱신)
 // ═══════════════════════════════════════════
-const APP_VERSION='v3.0.1-beta';
-const BUILD_TIME='2026-12-05'; // 실제 배포일과 어긋나지 않도록: 표시용 날짜는 lastModifiedDateStr()(서버 최종 수정일)로 자동 산출, 이 상수는 폴백
+const APP_VERSION='v3.0.2-beta';
+const BUILD_TIME='2026-12-06'; // 실제 배포일과 어긋나지 않도록: 표시용 날짜는 lastModifiedDateStr()(서버 최종 수정일)로 자동 산출, 이 상수는 폴백
 
 // ═══════════════════════════════════════════
 // AUTO VERSION CHECK — 새 버전 자동 감지 (캐시 우회)
@@ -2707,6 +2734,18 @@ function showUpdateBanner(newVer){
 // ═══════════════════════════════════════════
 // 새 버전 배포 시 맨 위에 항목 추가
 const CHANGELOG = [
+  {ver:'v3.0.2-beta', date:'2026-12-06', items:[
+    '🧍 "가만히 서 있음" 판정을 인식 떨림에 강하게 — 가만히 서 있는데도 "그대로 잠시 멈춰 주세요"가 계속 나올 수 있던 문제를 고쳤습니다. 0.4초 동안 실제로 이동한 속도로 판정합니다',
+    '🖼 저장되는 사진 = 측정한 사진 — 예전에는 사진을 줄여서 저장해, 새로고침한 뒤 "재분석"을 누르면 값이 조금(어깨 0.5° 안팎) 달라졌습니다. 이제 측정한 사진을 그대로 저장합니다',
+    '✋ 점 편집 — 점을 누르기만 하고 옮기지 않으면 편집으로 치지 않습니다(예전에는 누르는 순간 반복 촬영 값이 사진 한 장 값으로 바뀌고 골반 높이가 켜졌습니다)',
+    '⚖️ 전후 비교 문구 정리 — "주의 → 정상"으로 바뀐 변화가 "변화 없음"으로 나오거나, 둘 다 정상인데 "방향 바뀜"으로 나오던 경우를 고쳤습니다. 참고 지표에는 개선·악화를 붙이지 않습니다',
+    '🔁 가만히 선 채 3번 찍힌 경우의 오차 폭을 1번 찍은 것과 같게 — 더 좁게 잡혀 "기울었다"가 쉽게 나오던 문제 수정',
+    '🧹 초기화 — 회원 이름·나이·성별·체성분과 AI 소견·자동 백업까지 지웁니다(이전 회원의 나이 보정과 AI 소견이 다음 회원에게 넘어가지 않게)',
+    '☁️ 불러오기 도중 실패하면 섞이지 않게 비우고 새로 고칩니다. 클라우드에서 불러온 사진(축소본)으로 다시 분석하면 "축소 저장본 기준"으로 표시합니다',
+    '🎥 v3.0.0 에서 녹화한 동작 분석은 "예전 방식 분석"으로 표시합니다(스쿼트 깊이·다리 올리기 계산이 바뀜) — 다시 촬영하면 새 방식으로 분석됩니다',
+    '🙆 머리 위치 — 귀가 어깨보다 뒤에 있으면 "14°(귀가 어깨보다 뒤)"로 적습니다. 결과·PDF·공유 카드의 점수 표기를 맞췄습니다',
+    '📊 전후 점수 비교는 Before·After 둘 다 찍은 검사끼리만 — Before에만 있는 사진(예: 후면)을 한 장 더 찍었다고 개선 폭이 달라지던 문제 수정',
+  ]},
   {ver:'v3.0.1-beta', date:'2026-12-05', items:[
     '🧍 "가만히 서 있음" 판정을 시간 기준으로 — 빠른 폰에서는 천천히 움직이는 중에도 "정지"로 통과해 찍히던 문제를 고쳤습니다. 최근 0.4초 동안 몸이 제자리에 있어야 정지입니다. 측면 검사는 고개도 멈춰 있어야 합니다',
     '🔁 반복 촬영 사이 자세 풀기 — 방금 찍은 자세에서 실제로 벗어났는지로 확인합니다(제자리걸음 한 번이면 충분). 가만히 서 있기만 하면 9초 뒤 진행하되 "보통" 등급으로 저장됩니다. 예전에는 폰 속도에 따라 가만히 있어도 통과하거나, 크게 움직여야만 통과했습니다',
@@ -3722,9 +3761,9 @@ async function saveCurrentSession(){
   if(!name){toast('회원 이름을 먼저 입력하세요');return}
   const trainer=document.getElementById('cTrainer')?.value||'';
   // v1.18: 검사별 관련 지표만 집계 (종합점수 오염 방지, 트레이너 #11)
-  const aggB=aggregateRelevant('B'), aggA=aggregateRelevant('A');
-  const scoreB=compositeScore(aggB);
-  const scoreA=compositeScore(aggA);
+  const _ps=pairedScores(), aggB=_ps.aggB, aggA=_ps.aggA;
+  const scoreB=_ps.scoreB;
+  const scoreA=_ps.scoreA;
   const obj={
     name,
     trainer,
@@ -3732,6 +3771,8 @@ async function saveCurrentSession(){
     version:APP_VERSION,
     scoreVer:3, // 채점 방식 세대 — 예전 기록과 점수를 직접 비교하지 않기 위해
     scoreB, scoreA,
+    // 전후 비교용: 양쪽에 모두 있는 항목끼리, 측정 오차를 넘은 변화만 반영한 점수(화면·PDF의 전후 숫자와 같다)
+    pairB:_ps.n>0?_ps.pairB:null, pairA:_ps.n>0?_ps.pairA:null, pairN:_ps.n,
     metricsBefore:aggB,
     metricsAfter:aggA,
     checklistCount:Object.keys(CHK).length,
@@ -3762,11 +3803,14 @@ async function renderSessionHistory(){
     const rows=sessions.slice().reverse().map(s=>{
       const d=new Date(s.date);
       const dstr=d.toLocaleDateString('ko-KR',{year:'numeric',month:'short',day:'numeric'})+' '+d.toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'});
-      const sb=s.scoreB!==null&&s.scoreB!==undefined?s.scoreB:'—';
-      const sa=s.scoreA!==null&&s.scoreA!==undefined?s.scoreA:'—';
+      // 전후 화살표는 '같은 항목끼리' 비교한 점수로(있으면). 없으면(After 없음·예전 저장분) 전체 항목 점수.
+      const _pair=s.pairB!==null&&s.pairB!==undefined&&s.pairA!==null&&s.pairA!==undefined;
+      const _vb=_pair?s.pairB:s.scoreB, _va=_pair?s.pairA:(s.pairN===0?null:s.scoreA);
+      const sb=_vb!==null&&_vb!==undefined?_vb:'—';
+      const sa=_va!==null&&_va!==undefined?_va:'—';
       return `<div class="sess-row">
         <div class="sess-date">${dstr}${s.scoreVer===3?'':' <span class="gr-tag">예전 채점</span>'}</div>
-        <div class="sess-scores"><span class="sess-score" style="background:${scoreColor(s.scoreB)}">${sb}</span>→<span class="sess-score" style="background:${scoreColor(s.scoreA)}">${sa}</span></div>
+        <div class="sess-scores" title="${_pair?`같은 항목 ${s.pairN||''}개 비교 · Before 전체 항목 기준 ${s.scoreB??'—'}점`:''}"><span class="sess-score" style="background:${scoreColor(_vb??null)}">${sb}</span>→<span class="sess-score" style="background:${scoreColor(_va??null)}">${sa}</span></div>
         <button onclick="deleteSessionConfirm(${s.id})" class="sess-del" title="삭제">✕</button>
       </div>`;
     }).join('');
@@ -4053,7 +4097,7 @@ function startLiveTracking(){
           // 사람이 한두 프레임 안 잡힌 것만으로 카운트다운을 끊지 않는다: 자동 카운트다운은 0.25초 넘게 이어질 때만 취소하고,
           // 수동 셔터(트레이너가 누름)는 끝까지 간다 — 예전에는 한 프레임만 놓쳐도 말없이 취소돼 사진이 안 찍혔다.
           if(_cdTimer&&_cdAuto){ if(!_gateBadSince)_gateBadSince=now; if(now-_gateBadSince>250){ _cancelCountdown(); _gateBadSince=0; } }
-          _lastGate={ok:false,issue:'전신이 보이게 서주세요',code:'nopose',pct:0,fails:[{code:'nopose',msg:'전신이 보이게 서주세요'}]}; if(_repRef)_repMoveMs+=40;
+          _lastGate={ok:false,issue:'전신이 보이게 서주세요',code:'nopose',pct:0,fails:[{code:'nopose',msg:'전신이 보이게 서주세요'}]}; if(!isDynamicTest(camTid))_repTrack(null,now);
           const bdg=document.getElementById('camLiveBadge');
           if(bdg&&bdg.classList.contains('on')){ bdg.className='cam-live-badge on'; bdg.textContent='실시간 추적 — 전신이 보이게 서주세요'; } }
         if(_recording)_drawRecFrame(v,_lmRec); // v2.0: 스켈레톤 영상 프레임 기록
@@ -4194,9 +4238,20 @@ function levelSteady(){
 const STATIC_REPS={ant:3,post:3,lat:3};
 let REP_ON=localStorage.getItem('ng_static_reps')!=='1';
 function repTarget(tid){ return (REP_ON&&STATIC_REPS[tid])||1; }
-let _repShots=[],_repPhase='hold',_repMoveMs=0,_repWaitSince=0,_repLastTs=0,_gateBadSince=0,_repRef=null;
-const AUTO_CAP_HOLD_MS=1200, REP_RESET_MIN_MS=120, REP_RESET_TIMEOUT_MS=9000;
-function _resetRepState(){ _repShots=[];_repPhase='hold';_repMoveMs=0;_repWaitSince=0;_repLastTs=0;_gateBadSince=0;_repRef=null;_updateRepUi(); }
+let _repShots=[],_repPhase='hold',_repMoveMs=0,_repMoveN=0,_repLostMs=0,_repGone=false,_repWaitSince=0,_repLastTs=0,_gateBadSince=0,_repRef=null;
+const AUTO_CAP_HOLD_MS=1200, REP_RESET_MIN_MS=120, REP_RESET_MIN_FRAMES=2, REP_LOST_MS=500, REP_RESET_TIMEOUT_MS=9000;
+// 직전 촬영 뒤 자세를 풀었는가를 매 프레임 추적한다. lm=null 은 사람이 안 잡힌 프레임.
+//  인정 조건: 자세가 실제로 달라진(키의 2% 이상) 프레임이 2장 이상·합쳐 0.12초 이상, 또는 사람이 0.5초 넘게 화면에서 사라짐.
+//  (인식이 두세 프레임 끊긴 것, 관절 하나가 잠깐 가려진 것, 느린 기기의 한 프레임만으로는 인정하지 않는다)
+function _repTrack(lm,now){
+  if(!_repRef)return;
+  const dt=Math.min(200,now-(_repLastTs||now)); _repLastTs=now;
+  const sh=lm?NGM.poseShift(_repRef,lm,_camAspect||1,camTid):null;
+  if(sh==null){ _repLostMs+=dt; if(_repLostMs>=REP_LOST_MS)_repGone=true; }
+  else { _repLostMs=0; if(sh>=NGM.GATE.resetShift){ _repMoveMs+=dt; _repMoveN++; } }
+}
+const _repReleased=()=>_repGone||(_repMoveMs>=REP_RESET_MIN_MS&&_repMoveN>=REP_RESET_MIN_FRAMES);
+function _resetRepState(){ _repShots=[];_repPhase='hold';_repMoveMs=0;_repMoveN=0;_repLostMs=0;_repGone=false;_repWaitSince=0;_repLastTs=0;_gateBadSince=0;_repRef=null;_updateRepUi(); }
 function _updateRepUi(){
   const b=document.getElementById('camRepDone'); if(!b)return;
   const need=repTarget(camTid), n=_repShots.length;
@@ -4222,14 +4277,10 @@ function checkAutoCapture(lm){
   // 빠른 기기는 크게 움직여야 통과) 실제로 자세가 바뀌었는지는 보지 않았다.
   // 다음 촬영 순간까지 계속 본다 — 9초를 넘겨 그냥 진행하기로 한 뒤에 자세를 풀어도 인정하고,
   // '풀지 않았음'은 촬영하는 순간(captureLive)에 정한다.
-  if(!dyn&&_repRef){
-    const _dt=Math.min(200,now-(_repLastTs||now)); _repLastTs=now;
-    const _sh=NGM.poseShift(_repRef,lm,_camAspect||1,camTid);
-    if(_sh==null||_sh>=NGM.GATE.resetShift||q.fails.some(f=>f.code==='frame'||f.code==='vis'))_repMoveMs+=_dt;
-  }
+  if(!dyn)_repTrack(lm,now);
   if(!dyn&&_repPhase==='reset'){
     const timeout=now-_repWaitSince>REP_RESET_TIMEOUT_MS;
-    if(_repMoveMs>=REP_RESET_MIN_MS||timeout){ _repPhase='hold'; _stableSince=0; }
+    if(_repReleased()||timeout){ _repPhase='hold'; _stableSince=0; }
     else{
       try{camCue('warn','')}catch(e){}
       if(live){ badge.className='cam-live-badge on'; badge.textContent=`✓ ${_repShots.length}/${repTarget(camTid)} 촬영 — 제자리걸음 한 번 하고 다시 서 주세요`; }
@@ -4341,11 +4392,11 @@ function captureLive(){
   const lv=levelNow(), st=levelSteady(), g=_lastGate||{};
   _repShots.push({canvas:c,roll:lv?lv.roll:null,pitch:lv?lv.pitch:null,steady:st?st.pp:null,mounted:st?st.mounted:null,
     gateOk:!!g.ok,issue:g.ok?'':(g.issue||''),auto:!!_cdAuto,live:_medianRecentPose(),span:g.span==null?null:g.span,cx:g.cx==null?null:g.cx,
-    noReset:!!(_repShots.length&&_repRef&&_repMoveMs<REP_RESET_MIN_MS),facing:_camMirrored?'user':'environment',t:Date.now()});
+    noReset:!!(_repShots.length&&_repRef&&!_repReleased()),facing:_camMirrored?'user':'environment',t:Date.now()});
   _cdAuto=false; buzz([30,40,30]);
   const tid=camTid,slot=camSlot,need=repTarget(tid);
   if(_repShots.length<need){
-    _capturing=false; _repPhase='reset'; _repMoveMs=0; _repWaitSince=performance.now(); _repLastTs=0; _stableSince=0; _liveHist=[]; _liveHistT=[];
+    _capturing=false; _repPhase='reset'; _repMoveMs=0; _repMoveN=0; _repLostMs=0; _repGone=false; _repWaitSince=performance.now(); _repLastTs=0; _stableSince=0; _liveHist=[]; _liveHistT=[];
     _repRef=_repShots[_repShots.length-1].live||null; // 방금 찍은 자세 — 여기서 실제로 벗어나야 '자세를 풀었다'로 본다
     speak(`${_repShots.length}번 촬영. 제자리걸음을 한 번 하고 다시 서 주세요`,{force:true});
     _updateRepUi(); return;
@@ -4396,7 +4447,7 @@ async function processStaticShots(tid,slot,shots){
   const used=good.length?good:[best], bad=used.find(r=>!r.sh.gateOk);
   const allRoll=used.every(r=>typeof r.sh.roll==='number');
   const mountedAll=used.some(r=>r.sh.mounted===false)?false:(used.every(r=>r.sh.mounted===true)?true:null);
-  const meta={v:3,src:'live',t:sh.t,eng:engInfo(),roll:allRoll?sh.roll:null,pitch:sh.pitch,steady:sh.steady,mounted:mountedAll,auto:used.every(r=>r.sh.auto),gateOk:!bad,issue:bad?(bad.sh.issue||''):'',
+  const meta={v:3,src:'live',t:sh.t,eng:engInfo(),roll:sh.roll,rollAll:allRoll?undefined:false,pitch:sh.pitch,steady:sh.steady,mounted:mountedAll,auto:used.every(r=>r.sh.auto),gateOk:!bad,issue:bad?(bad.sh.issue||''):'',
     frame:{span:sh.span,cx:sh.cx},facing:sh.facing,tracked:used.some(r=>r.tracked)||undefined,nRep:good.length,
     reps:good.length>1?good.map(r=>({roll:r.sh.roll,m:_pickNum(r.m,keys),gateOk:r.sh.gateOk,mounted:r.sh.mounted,noReset:r.sh.noReset||undefined})):undefined};
   if(best.det&&best.det.sets&&best.det.sets.length>1){ try{ meta.tta=_metricSpread(best.det.sets.map(s=>_pickNum(calcM(s,best.img.width,best.img.height,{tid,roll:sh.roll}),keys))); }catch(e){} }
@@ -4680,7 +4731,7 @@ async function renderMotionPanel(tid,slot){
   if(!motion||!motion.metrics)return;
   const panel=document.createElement('div'); panel.id=`mp_${tid}_${slot}`; panel.className='motion-panel';
   const cls=lv=>lv==='bad'?'bad':lv==='warn'?'warn':'ok';
-  const old=(motion.v||0)<3; // 예전 방식 분석(종횡비 미보정 등) — 판정 색을 붙이지 않는다
+  const old=(motion.v||0)<NGM.MOTION_V; // 예전 방식 분석(종횡비 미보정, 반복 통계·다리 올리기 기준축이 다름 등) — 판정 색을 붙이지 않는다
   const chips=(motion.metrics||[]).map(m=>`<span class="mp-chip ${(old||m.tier==='C')?'ref':cls(m.level)}" title="${m.desc||''}">${m.label} <b>${m.val}${m.unit||''}</b>${m.tier==='C'?' · 참고':''}</span>`).join('');
   const events=(motion.events||[]).filter(e=>e.level!=='ok').map(e=>`<div class="mp-ev ${cls(e.level)}"><span class="mp-ev-t">${e.t}s</span>${e.label}</div>`).join('');
   panel.innerHTML=`<div class="mp-hd">${_VID_SVG}동작 분석 — ${motion.reps||0}회 · ${motion.dur||0}초 · ${motion.n||0}프레임${old?' · 예전 방식 분석(다시 촬영하면 새 방식으로 분석)':''}</div>
@@ -5038,7 +5089,7 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
       _s.pose=poseR.landmarks;
       // v1.15.1: 재분석 = 사용자 편집 폐기 / v1.21: 새 결과를 자동 pose로 저장 (#2)
       _s.poseEdited=false; _s.editedIdx=[];
-      { const _m=_s.meta||(_s.meta={v:3,src:'upload',roll:null}); _m.eng=engInfo(); _m.tracked=undefined; }
+      { const _m=_s.meta||(_s.meta={v:3,src:'upload',roll:null}); _m.eng=engInfo(); _m.tracked=undefined; if(_m.reduced)_m.reanalyzed='reduced'; }
       savePose(_tid,_slot,false);
       // 편집 모드가 켜져 있었다면 종료
       if(editPose&&editPose.tid===_tid&&editPose.slot===_slot){
@@ -5051,7 +5102,8 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
       // v1.7: 스켈레톤 재분석은 스켈레톤 좌표만 갱신. AI 호출은 "AI 자세 분석하기" 버튼을 눌러야 실행됨.
       // 체크리스트 자동분석도 비활성화 — 수동 버튼으로 통합
       // (이미 체크리스트가 채워진 상태면 재분석 버튼으로도 변경 없음)
-      toast('스켈레톤 재분석 완료 — AI 분석은 수동 버튼으로 실행하세요');
+      toast(_s.meta&&_s.meta.reanalyzed==='reduced'?'재분석 완료 — 축소 저장본 기준이라 촬영 때 값과 조금 다를 수 있습니다':'스켈레톤 재분석 완료 — AI 분석은 수동 버튼으로 실행하세요');
+      try{updateSlotBadge(_tid,_slot)}catch(e){}
     } else {
       toast('포즈 감지 실패 — 전신이 잘 보이는 각도로 다시 시도해주세요');
     }
@@ -5069,11 +5121,13 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
   zone.appendChild(tools);
   const img=new Image();
   img.onload=async()=>{
-    // ─ Safari/iOS 메모리 보호: 긴변 1600px로 리사이즈 ─
+    // ─ 측정할 사진 = 저장할 사진. 긴 변 1600px 초과(Safari/iOS 메모리 보호)이거나, JPEG가 아니거나 지나치게 큰 파일은
+    //   여기서 한 번만 JPEG로 정규화하고, 그 결과를 측정에도 저장에도 쓴다(저장할 때 다시 줄이거나 압축하지 않는다).
     const MAX_DIM=1600;
     let useImg=img;
-    if(img.width>MAX_DIM||img.height>MAX_DIM){
-      const r=img.width>img.height?MAX_DIM/img.width:MAX_DIM/img.height;
+    const _big=img.width>MAX_DIM||img.height>MAX_DIM, _odd=!skipSave&&!injectPose&&(!/^data:image\/jpeg/i.test(src)||src.length>1600000); // 촬영 직후(좌표 주입)는 그 사진에서 이미 측정했으므로 손대지 않는다
+    if(_big||_odd){
+      const r=_big?(img.width>img.height?MAX_DIM/img.width:MAX_DIM/img.height):1;
       const rc=document.createElement('canvas');
       rc.width=Math.round(img.width*r);
       rc.height=Math.round(img.height*r);
@@ -5115,7 +5169,7 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
       const rimg=document.getElementById(`refimg_${tid}`);
       if(ref&&rimg&&bS?.canvas){ref.style.display='flex';rimg.src=compress(bS.canvas,200)}
     }
-    if(!skipSave)saveImg(tid,slot,src);
+    if(!skipSave)saveImg(tid,slot,useImg.src);
     updateCompareCta();
     // v1.15.1: 사용자가 수동 편집한 pose가 복원되어 있으면 자동 재감지 건너뛰기
     // v1.21: 복원된 자동 감지 pose가 있어도 건너뛰기 (!pose 조건)
@@ -7116,8 +7170,7 @@ function attachPoseDrag(canvas,tid,slot){
     const _dispScale=canvas.width/Math.max(1,canvas.getBoundingClientRect().width);
     const tol=Math.max(24*_dispScale,canvas.width*0.05);
     if(bestIdx>=0&&bestDist<=tol){
-      dragLm={idx:bestIdx};
-      if(!Array.isArray(s.editedIdx))s.editedIdx=[]; if(s.editedIdx.indexOf(bestIdx)<0)s.editedIdx.push(bestIdx); // 사람이 직접 지정한 점 기록
+      dragLm={idx:bestIdx,x0:pos.x,y0:pos.y,moved:false,tol:3*_dispScale};
       try{canvas.setPointerCapture(ev.pointerId)}catch(e){}
       ev.preventDefault();
     }
@@ -7127,6 +7180,10 @@ function attachPoseDrag(canvas,tid,slot){
     const s=SHOTS[tid]?.[slot];if(!s?.pose)return;
     const pos=getPos(ev);
     const lm=s.pose[dragLm.idx];if(!lm)return;
+    // 살짝 누르기만 한 것(3px 미만)은 편집이 아니다. 예전에는 누르는 순간 '직접 지정한 점'으로 기록돼,
+    // 옮기지도 않았는데 반복 촬영 중앙값·영상 분석값이 사진 한 장의 값으로 바뀌고 골반 높이가 켜졌다.
+    if(!dragLm.moved){ if(Math.hypot(pos.x-dragLm.x0,pos.y-dragLm.y0)<dragLm.tol)return;
+      dragLm.moved=true; if(!Array.isArray(s.editedIdx))s.editedIdx=[]; if(s.editedIdx.indexOf(dragLm.idx)<0)s.editedIdx.push(dragLm.idx); } // 사람이 직접 옮긴 점 기록
     lm.x=Math.max(0,Math.min(1,pos.x/canvas.width));
     lm.y=Math.max(0,Math.min(1,pos.y/canvas.height));
     lm.visibility=Math.max(lm.visibility||0,0.9);
@@ -7135,9 +7192,10 @@ function attachPoseDrag(canvas,tid,slot){
   });
   const endDrag=ev=>{
     if(!dragLm)return;
-    dragLm=null;
-    savePose(tid,slot);
+    const moved=dragLm.moved; dragLm=null;
     try{canvas.releasePointerCapture?.(ev.pointerId)}catch(e){}
+    if(!moved)return; // 옮기지 않았으면 아무것도 바꾸지 않는다
+    savePose(tid,slot);
     // 비교 카드/측정값 자동 갱신
     if(document.getElementById('oc_'+tid)){
       try{redrawOL(tid)}catch(e){}
@@ -7172,6 +7230,17 @@ function _sessionShotExtras(tid,slot){
   return out;
 }
 // 불러오기 전에 이 기기의 기존 세션 흔적(사진·좌표·마커·동작 분석·영상·AI 기록)을 모두 지운다 — 다른 회원 데이터와 섞이지 않게.
+// 불러오기가 '기기 비우기' 뒤에 실패했을 때: 화면(메모리)에는 이전 회원의 사진·좌표가, 입력란에는 불러오던 회원 정보가 남아 섞인다.
+// 절반만 들어온 데이터까지 지우고 새로 고쳐 빈 상태로 만든다(섞인 채로 자동 저장·클라우드 저장되는 것을 막는다).
+async function _abortImport(msg){
+  try{ await _wipeLocalSession(); }catch(e){}
+  try{ localStorage.removeItem(LS+'_meta'); }catch(e){}
+  try{ await idbDel(LS+'_snapshot'); }catch(e){}
+  try{ Object.keys(CHK).forEach(k=>delete CHK[k]); ASSESS={text:'',training:[]}; }catch(e){}
+  try{ window.__ngNoAutoSave=true; }catch(e){}
+  alert('불러오기에 실패했습니다'+(msg?' ('+msg+')':'')+'.\n\n이 기기에 있던 이전 검사 데이터는 이미 지워졌고, 불러오던 데이터도 섞이지 않게 비웠습니다.\n화면을 새로 고친 뒤 다시 불러와 주세요.');
+  location.reload();
+}
 async function _wipeLocalSession(){
   for(const t of TESTS){ for(const slot of ['B','A']){
     try{ await idbDel(`${LS}_img_${t.id}_${slot}`); }catch(e){}
@@ -7180,12 +7249,17 @@ async function _wipeLocalSession(){
   try{ await clearAllMotionData(); }catch(e){}
   AI_HISTORY.narrative={}; AI_HISTORY.clinical={}; AI_HISTORY.report={results:[],active:0};
   TRAINER_ONLY.clinical={}; TRAINER_ONLY.finalReport=''; TRAINER_ONLY.finalExercises='';
+  // 메모리에 올라와 있는 사진·좌표도 비운다. 저장소만 비우면, 새로 고치기 전까지 화면의 이전 회원 사진이
+  // 새 회원 정보와 함께 집계·저장될 수 있고, '나가시겠습니까?' 확인창에서 취소하면 그 상태가 그대로 남는다.
+  TESTS.forEach(t=>{ if(SHOTS[t.id])SHOTS[t.id]={B:{img:null,canvas:null,ctx:null,pose:null,markers:[],lines:[],guides:[]},A:{img:null,canvas:null,ctx:null,pose:null,markers:[],lines:[],guides:[]}}; });
 }
 // d: 예전 형식은 사진 문자열, 새 형식은 {img, pose, motion, markers}
 async function _applySessionShot(tid,slot,d){
   if(typeof d==='string')d={img:d};
   if(!d||!d.img||!TESTS.some(t=>t.id===tid)||(slot!=='B'&&slot!=='A'))return;
   await idbSet(`${LS}_img_${tid}_${slot}`,d.img);
+  // 클라우드 사본은 사진이 축소본이다. 좌표·지표는 원본 기준 그대로 쓰되, 이 사진으로 '재분석'하면 값이 조금 달라질 수 있음을 기록해 둔다.
+  try{ if(d.reduced&&d.pose&&d.pose.meta)d.pose.meta.reduced=true; }catch(e){}
   try{ if(d.pose&&Array.isArray(d.pose.lm))localStorage.setItem(`${LS}_pose_${tid}_${slot}`,JSON.stringify(d.pose)); }catch(e){}
   try{ if(d.motion)localStorage.setItem(`${LS}_motion_${tid}_${slot}`,JSON.stringify(d.motion)); }catch(e){}
   try{ if(d.markers)localStorage.setItem(`${LS}_mk_${tid}_${slot}`,JSON.stringify(d.markers)); }catch(e){}
@@ -7197,7 +7271,7 @@ function _sessionMeta(){
 function _applySessionMeta(m){
   if(!m)return;
   [['cName','name'],['cTrainer','trainer'],['cGender','gender'],['cHeight','height'],['cAge','age'],['cWeight','weight'],['cBodyFat','bodyFat'],['cMuscle','muscle'],['cTrEmail','trEmail'],['cTrPhone','trPhone']]
-    .forEach(([id,k])=>{ const el=document.getElementById(id); if(el)el.value=(m[k]!==undefined&&m[k]!==null)?m[k]:(id==='cGender'?el.value:''); });
+    .forEach(([id,k])=>{ const el=document.getElementById(id); if(el)el.value=(m[k]!==undefined&&m[k]!==null)?m[k]:(id==='cGender'&&el.options&&el.options.length?el.options[0].value:''); }); // 성별이 없는 예전 묶음: 화면에 남아 있던 다른 회원의 값을 물려받지 않는다
 }
 
 function restorePose(tid,slot){
@@ -7846,6 +7920,7 @@ function mNum(k,v){
   if(k==='kneeTrack')return (v>0?'+':v<0?'−':'')+Math.round(Math.abs(v))+u;
   if(k==='trunkLeanLat'){ const n=Math.round(Math.abs(v)); return n?`${v>0?'앞으로':'뒤로'} ${n}${u}`:`0${u}`; }
   if(k==='trunkShin')return (v>0?'+':v<0?'−':'')+Math.round(Math.abs(v))+u;
+  if(k==='headOffsetAngle'){ const n=Math.round(Math.abs(v)); return v<0&&n?`${n}${u}(귀가 어깨보다 뒤)`:`${n}${u}`; }
   return Math.round(d.signed?Math.abs(v):v)+u;
 }
 // 한 지표의 표시 정보. u: 이 측정의 오차(표준오차), consistent: 반복 촬영 방향 일치 여부(false면 '뚜렷' 금지)
@@ -7870,10 +7945,15 @@ function shotShow(tid,slot,k,v){ return mShow(k,v,shotUncert(tid,slot,k),shotCon
 function aggShow(agg,k){ const inf=agg._info&&agg._info[k]; return mShow(k,agg[k],inf?inf.u:undefined,inf?inf.consistent:null); }
 // Before→After 변화 문구. 측정 오차(최소검출변화) 안이면 '변화 없음'.
 function mChange(k,bv,av,uB,uA){
+  const d=NGM.DEF[k];
+  // 참고 지표(점수·소견에 넣지 않는 값)는 개선·악화를 판정하지 않고 차이만 보여 준다 — PDF·AI 입력과 같은 원칙
+  if(d&&d.tier==='C'){ if(typeof bv!=='number'||typeof av!=='number'||!isFinite(bv)||!isFinite(av))return {cls:'same',txt:'—',tip:'',verdict:'na'};
+    const df=d.kind==='absmax'?Math.abs(av)-Math.abs(bv):av-bv, r=Math.round(Math.abs(df));
+    return {cls:'same',txt:r?`참고 ${df>0?'+':'−'}${r}${d.unit}`:'참고 · 같음',tip:'참고값 — 판정하지 않음',verdict:'na'}; }
   const c=NGM.change(k,bv,av,uB,uA,{romAdj:_ageRomAdj()}); if(c.verdict==='na')return {cls:'same',txt:'—',tip:'',verdict:'na'};
-  const d=NGM.DEF[k], unit=d.unit, mdc=Math.max(1,Math.round(c.mdc));
+  const unit=d.unit, mdc=Math.max(1,Math.round(c.mdc));
   // 변화 없음의 두 가지 이유: 차이가 측정 오차 안이거나, 차이는 있어도 둘 다 정상 범위 안(정상 범위 안에서의 움직임은 개선·악화가 아니다)
-  if(c.verdict==='same')return {cls:'same',txt:'변화 없음',tip:Math.abs(c.delta)>=c.mdc?'정상 범위 안에서의 차이':`±${mdc}${unit} 이내는 측정 오차`,verdict:'same'};
+  if(c.verdict==='same')return {cls:'same',txt:'변화 없음',tip:c.bothOk&&Math.abs(c.delta)>=c.mdc?'정상 범위 안에서의 차이':`±${mdc}${unit} 이내는 측정 오차`,verdict:'same'};
   if(c.verdict==='flip')return {cls:'same',txt:'방향 바뀜',tip:'기운 쪽이 반대로 바뀌었어요(크기는 비슷)',verdict:'flip'};
   const amt=(c.delta>0?'+':'−')+Math.round(Math.abs(c.delta))+unit;
   return {cls:c.verdict==='better'?'ok':'bad',txt:(c.verdict==='better'?'개선 ':'악화 ')+amt,tip:`측정 오차(±${mdc}${unit})를 넘는 변화`,verdict:c.verdict};
@@ -8236,7 +8316,7 @@ function renderCompensations(){
     if(s.motion&&s.motion.metrics&&s.motion.metrics.length){
       // 영상 전체 분석: 점수에 들어가는 지표는 판정 색으로, 참고 관찰은 회색으로
       badges=s.motion.metrics.map(x=>{ const d=x.key&&NGM.DEF[x.key]; const scored=!!(d&&d.w);
-        if(scored){ const sh=shotShow(t.id,'B',x.key,s.motion.values?s.motion.values[x.key]:null); if(sh)return badge(`${mShort(x.key)} ${isBandMetric(x.key)?sh.cell:sh.num}`,sh.level); }
+        if(scored){ const sh=shotShow(t.id,'B',x.key,(motionVals(s)||{})[x.key]); if(sh)return badge(`${mShort(x.key)} ${isBandMetric(x.key)?sh.cell:sh.num}`,sh.level); }
         return badge(`${x.label} ${x.val}${x.unit||''} · 참고`,'none'); }).join('');
     }else{
       const comps=analyzeComp(t.id,s.pose,s.canvas.width,s.canvas.height,shotCtx(t.id,'B'));
@@ -8387,17 +8467,17 @@ function compress(canvas,maxW){
   tc.getContext('2d').drawImage(canvas,0,0,tc.width,tc.height);
   return tc.toDataURL('image/jpeg',.75);
 }
+// 측정에 쓴 그 사진(src = 정규화된 JPEG data URL)을 그대로 저장한다 — 다시 줄이거나 압축하지 않는다.
+// 예전에는 720px로 줄여 다시 압축해 저장했다. 그래서 새로고침·백업 복원 뒤 '재분석'을 누르면 다른 픽셀에서 인식해
+// 촬영 때와 다른 값(어깨 기울기 0.5° 안팎)이 나왔다.
 function saveImg(tid,slot,src){
-  try{
-    const img=new Image();img.onload=async()=>{
-      const tc=document.createElement('canvas');
-      const maxW=720;
-      const r=img.height/img.width;
-      tc.width=Math.min(img.width,maxW);tc.height=Math.round(tc.width*r);
-      tc.getContext('2d').drawImage(img,0,0,tc.width,tc.height);
-      try{await idbSet(`${LS}_img_${tid}_${slot}`,tc.toDataURL('image/jpeg',.82))}catch(e){try{localStorage.setItem(`${LS}_img_${tid}_${slot}`,tc.toDataURL('image/jpeg',.5))}catch(e2){}}
-    };img.src=src;
-  }catch(e){}
+  if(typeof src!=='string'||!src)return;
+  Promise.resolve().then(()=>idbSet(`${LS}_img_${tid}_${slot}`,src)).catch(()=>{
+    // IndexedDB를 못 쓰는 환경(사생활 보호 모드 등): 용량 때문에 축소본만 남긴다 → 이 사진으로 다시 분석한 값은 '축소본 기준'으로 표시된다
+    try{ const img=new Image(); img.onload=()=>{ try{ const tc=document.createElement('canvas'); tc.width=Math.min(img.width,720); tc.height=Math.round(tc.width*img.height/img.width);
+        tc.getContext('2d').drawImage(img,0,0,tc.width,tc.height); localStorage.setItem(`${LS}_img_${tid}_${slot}`,tc.toDataURL('image/jpeg',.5));
+        const s=SHOTS[tid]?.[slot]; if(s&&s.meta&&s.pose){ s.meta.reduced=true; savePose(tid,slot,!!s.poseEdited); } }catch(e2){} }; img.src=src; }catch(e){}
+  });
 }
 function saveMarkers(tid,slot){
   const s=SHOTS[tid]?.[slot];if(!s)return;
@@ -8432,12 +8512,14 @@ function updateSaveStatusBadge(state){
 }
 
 function autoSave(){
+  if(window.__ngNoAutoSave)return; // 불러오기 실패로 화면을 비우고 새로 고치는 중 — 섞인 상태를 저장하지 않는다
   try{refreshProgress()}catch(e){}
   try{rsRefresh()}catch(e){}
   if(SAVE_STATUS.pending) return; // 디바운스
   SAVE_STATUS.pending=true;
   updateSaveStatusBadge('saving');
   setTimeout(()=>{
+    if(window.__ngNoAutoSave){ SAVE_STATUS.pending=false; return; }
     try{
       // 1) 메타 + 체크리스트 (localStorage, 빠른 접근)
       localStorage.setItem(LS+'_meta',JSON.stringify({
@@ -8629,7 +8711,7 @@ async function cloudSave(){
         tc.width=maxW;tc.height=Math.round(maxW*ratio);
         const tx=tc.getContext('2d'); tx.drawImage(s.img,0,0,tc.width,tc.height);
         if(FACE_BLUR_ON&&s.pose){ try{applyFaceBlur(tx,s.pose,tc.width,tc.height)}catch(e){} }
-        sessionData.images[`${t.id}_${slot}`]=Object.assign({img:tc.toDataURL('image/jpeg',.78)},_sessionShotExtras(t.id,slot));
+        sessionData.images[`${t.id}_${slot}`]=Object.assign({img:tc.toDataURL('image/jpeg',.78),reduced:true},_sessionShotExtras(t.id,slot)); // reduced: 측정한 사진의 축소본(좌표는 원본 기준으로 함께 저장)
       }
     }
     const dateStr=new Date().toISOString().slice(0,10);
@@ -8748,6 +8830,7 @@ async function cloudLoadSession(key){
   const _pw=isAdminMode()?adminPw():getAppPw(); // v1.29: 관리자 모드는 관리자 비밀번호로 인증
   if(!_pw) return;
   showBuildingLoader('세션 복원 중...');
+  let _wiped=false;
   try{
     const res=await fetch(NG_API_BASE+'/v1/sessions/load?key='+encodeURIComponent(key),{
       headers:{'x-app-password':_pw}
@@ -8761,7 +8844,7 @@ async function cloudLoadSession(key){
     const snap=JSON.parse(raw);
     if(!snap||typeof snap!=='object') throw new Error('세션 형식 오류');
     // 이 기기에 남아 있던 세션(다른 회원일 수 있음)을 먼저 비운다 — 사진·좌표·AI 기록이 섞이지 않게
-    await _wipeLocalSession();
+    await _wipeLocalSession(); _wiped=true;
     // 메타 복원
     _applySessionMeta(snap.meta);
     // CHK 복원
@@ -8793,6 +8876,7 @@ async function cloudLoadSession(key){
     setTimeout(()=>location.reload(),800);
   }catch(e){
     hideBuildingLoader();
+    if(_wiped){ await _abortImport(e?.message||String(e)); return; }
     toast('복원 오류: '+(e?.message||e));
   }
 }
@@ -8856,12 +8940,13 @@ function importSessionFile(){
     const file=e.target.files[0];if(!file)return;
     if(!confirm('백업 파일을 복원하시겠습니까? 현재 데이터는 덮어쓰기됩니다.'))return;
     showBuildingLoader('백업 복원 중...');
+    let _wiped=false;
     try{
       const text=await file.text();
       const snap=JSON.parse(text);
-      if(!snap.version||!snap.meta) throw new Error('유효하지 않은 백업 파일');
+      if(!snap||!snap.version||!snap.meta) throw new Error('유효하지 않은 백업 파일');
       // 이 기기에 남아 있던 세션을 먼저 비운다 — 다른 회원의 사진·좌표·AI 기록이 섞이지 않게
-      await _wipeLocalSession();
+      await _wipeLocalSession(); _wiped=true;
       // 메타 복원
       _applySessionMeta(snap.meta);
       // 체크리스트/어세스
@@ -8890,6 +8975,7 @@ function importSessionFile(){
       setTimeout(()=>location.reload(),1000);
     }catch(e){
       hideBuildingLoader();
+      if(_wiped){ await _abortImport(e?.message||String(e)); return; }
       toast('복원 실패: '+(e?.message||e));
     }
   };
@@ -9368,6 +9454,7 @@ async function buildPDFCanvas(){
         :`<div style="font-size:110px;font-weight:900;color:${cvrScoreCol};line-height:1;margin-top:6px;font-variant-numeric:tabular-nums">${cvrScore}</div>
       <div style="display:inline-block;padding:6px 18px;border-radius:30px;background:${cvrScoreCol};color:#fff;font-weight:700;font-size:14px;margin-top:8px">${cvrScoreLbl}</div>`}
       ${cvrDelta?`<div style="font-size:14px;font-weight:700;margin-top:16px;color:${cvrDelta.cls==='up'?'#60a5fa':cvrDelta.cls==='down'?'#f87171':'#cbd5e1'}">${cvrDelta.txt}</div>`:''}
+      ${cvrPaired&&ps.scoreB!==null&&ps.scoreB!==ps.pairB?`<div style="font-size:11px;color:#94a3b8;margin-top:8px">Before 전체 항목 기준 점수는 ${ps.scoreB}점입니다.</div>`:''}
     </div>`:''}
     <div style="position:absolute;bottom:40px;left:40px;right:40px;padding-top:20px;border-top:1px solid rgba(255,255,255,.15);font-size:11px;color:#6b7280;display:flex;justify-content:space-between">
       <span>NationalGym Body Scan</span>
@@ -9590,6 +9677,12 @@ async function clearAll(){
   ASSESS={text:'',training:[]};
   try{localStorage.removeItem(LS+'_meta')}catch(e){}
   try{await clearAllMotionData()}catch(e){} // v2.0: 스켈레톤 영상·동작 지표도 함께 삭제
+  // 회원에 딸린 나머지도 지운다: AI 소견·트레이너 전용 메모·자동 백업 스냅숏·회원 입력란.
+  // (예전: 나이가 남아 다음 회원의 가동범위 목표가 이전 회원 기준으로 완화되고, AI 소견이 다음 회원 이름으로 클라우드에 올라갈 수 있었다)
+  try{ AI_HISTORY.narrative={}; AI_HISTORY.clinical={}; AI_HISTORY.report={results:[],active:0}; TRAINER_ONLY.clinical={}; TRAINER_ONLY.finalReport=''; TRAINER_ONLY.finalExercises=''; }catch(e){}
+  try{ await idbDel(LS+'_snapshot'); }catch(e){}
+  ['cName','cAge','cHeight','cWeight','cBodyFat','cMuscle'].forEach(id=>{ const el=document.getElementById(id); if(el)el.value=''; });
+  { const g=document.getElementById('cGender'); if(g&&g.options&&g.options.length)g.value=g.options[0].value; const tc=document.getElementById('trainerComment'); if(tc)tc.value=''; }
   updateCompareCta();
   try{refreshProgress()}catch(e){}
   if(currentPhase==='result'){try{renderResult()}catch(e){}}
@@ -9787,7 +9880,7 @@ const TYPE_NAMES=[
   {t:/거북목|경추/,          n:'거북목형'},
   {t:/라운드숄더|흉추 후만|팔 앞으로|흉추 가동/, n:'라운드숄더형'},
   {t:/골반 틀어짐|골반 높이|골반 하강|골반 회전|골반 쏠림|옆허리/, n:'골반 틀어짐형'},
-  {t:/어깨 높이|머리 기울기|몸통 기울기|비대칭|날개뼈|커브/, n:'좌우 비대칭형'},
+  {t:/어깨 높이|몸통 기울기|비대칭|날개뼈|커브/, n:'좌우 비대칭형'},
   {t:/골반 전방경사|허리 과신전|요추 전만|고관절 굴근/, n:'골반 전방경사형'},
   {t:/팔 가동범위/,          n:'어깨 가동성 부족형'},
   {t:/스쿼트 깊이|발목/,      n:'하체 가동성 부족형'},
@@ -9810,7 +9903,7 @@ function postureType(fs){
     return {name:'균형형',desc:'주요 정렬·유연성 지표가 기준 범위 안에 있어요. 지금 상태를 유지하는 운동이 맞아요.'};
   }
   const name=top.join('·')+'형';
-  const DESC={'거북목':'머리가 어깨보다 앞에 있어 목·어깨 근육이 늘 긴장해요.','라운드숄더':'어깨가 앞으로 말려 가슴은 짧아지고 등 근육은 약해지기 쉬워요.','골반 틀어짐':'골반 좌우 높이가 달라 허리 한쪽과 엉덩이 옆 근육의 균형이 깨져 있어요.','좌우 비대칭':'어깨·머리·몸통이 한쪽으로 기울어 좌우 근육 사용이 다르게 굳어 있어요.','골반 전방경사':'골반이 앞으로 기울어 허리가 과하게 젖혀지고 엉덩이·복근이 잘 안 쓰여요.','유연성 부족':'뒤쪽 근육(햄스트링·등)이 짧아 숙이기·다리 올리기가 제한돼요.','어깨 가동성 부족':'팔을 머리 위로 올리는 범위가 줄어 있어요. 가슴·옆구리 근육이 짧고 날개뼈 주변 근육이 약해지기 쉬워요.','하체 가동성 부족':'앉는 깊이가 얕아요. 발목·고관절이 뻣뻣하거나 엉덩이·허벅지 힘이 부족할 때 나타나요.','무릎 모임':'앉을 때 무릎이 안쪽으로 모여 무릎·발목에 부담이 가요.','O다리 경향':'무릎이 바깥으로 벌어져 무릎 안쪽에 부담이 가요.'};
+  const DESC={'거북목':'머리가 어깨보다 앞에 있어 목·어깨 근육이 늘 긴장해요.','라운드숄더':'어깨가 앞으로 말려 가슴은 짧아지고 등 근육은 약해지기 쉬워요.','골반 틀어짐':'골반 좌우 높이가 달라 허리 한쪽과 엉덩이 옆 근육의 균형이 깨져 있어요.','좌우 비대칭':'어깨·몸통이 한쪽으로 기울어 좌우 근육 사용이 다르게 굳어 있어요.','골반 전방경사':'골반이 앞으로 기울어 허리가 과하게 젖혀지고 엉덩이·복근이 잘 안 쓰여요.','유연성 부족':'뒤쪽 근육(햄스트링·등)이 짧아 숙이기·다리 올리기가 제한돼요.','어깨 가동성 부족':'팔을 머리 위로 올리는 범위가 줄어 있어요. 가슴·옆구리 근육이 짧고 날개뼈 주변 근육이 약해지기 쉬워요.','하체 가동성 부족':'앉는 깊이가 얕아요. 발목·고관절이 뻣뻣하거나 엉덩이·허벅지 힘이 부족할 때 나타나요.','무릎 모임':'앉을 때 무릎이 안쪽으로 모여 무릎·발목에 부담이 가요.','O다리 경향':'무릎이 바깥으로 벌어져 무릎 안쪽에 부담이 가요.'};
   return {name, desc:top.map(t=>DESC[t]||'').filter(Boolean).join(' ')};
 }
 
@@ -9996,7 +10089,7 @@ function renderResult(){
   const name=_memberName(), trainer=document.getElementById('cTrainer')?.value||'';
   const date=(document.getElementById('tsDispFull')?.textContent||'').trim();
   // 히어로
-  const dt=hasA?scoreDeltaText(pairedScores()):null; // 전후 비교는 양쪽에 모두 있는 지표로만, 측정 오차를 넘을 때만 '변화'
+  const _psH=hasA?pairedScores():null, dt=_psH?scoreDeltaText(_psH):null; // 전후 비교는 양쪽에 모두 있는 지표로만, 측정 오차를 넘을 때만 '변화'
   document.getElementById('rsHero').innerHTML=`
     <div class="rs-hero-top">
       <div class="rs-hero-ring">${scoreRingSVG(sB.total,150,scoreLabel(sB.total))}</div>
@@ -10005,6 +10098,7 @@ function renderResult(){
         <div class="rs-type${type.name.length>9?' long':''}">${_esc(type.name)}</div>
         <div class="rs-headline">${_esc(resultHeadline(sB,type,fs))}</div>
         ${dt?`<div class="rs-delta ${dt.cls}">${dt.txt}</div>`:''}
+        ${dt&&_psH&&_psH.pairB!==null&&sB.total!==null&&_psH.pairB!==sB.total?`<div class="rs-meta">왼쪽 점수 ${sB.total}점은 Before 전체 항목 기준입니다(전후 비교는 양쪽에 모두 있는 항목끼리).</div>`:''}
         <div class="rs-meta">${_esc(date)}${fs.length?` · 확인 항목 ${fs.length}개`:''}</div>
       </div>
     </div>
@@ -10103,7 +10197,7 @@ async function buildShareCard(name,trainer){
   const tx=pad+300; c.fillStyle='#64748b'; c.font=`700 20px ${F}`; c.fillText('체형 유형',tx,y+40);
   c.fillStyle='#0f172a'; c.font=`900 44px ${F}`; c.fillText(type.name,tx,y+68);
   c.fillStyle='#46536b'; c.font=`500 22px ${F}`; _wrapText(c,type.desc||resultHeadline(sB,type,fs),tx,y+130,CW-pad-tx-20,32,3);
-  if(hasA){ const dt=scoreDeltaText(pairedScores()); if(dt){ c.fillStyle=dt.cls==='up'?'#1d6fd6':dt.cls==='down'?'#dc2626':'#64748b'; c.font=`800 ${dt.cls==='same'?20:24}px ${F}`; c.fillText(dt.cls==='same'?'전후 비교 — 측정 오차 범위 안':dt.txt.replace(/^같은 항목 \d+개 비교: /,'전후 '),tx,y+240); } }
+  if(hasA){ const dt=scoreDeltaText(pairedScores()); if(dt){ c.fillStyle=dt.cls==='up'?'#1d6fd6':dt.cls==='down'?'#dc2626':'#64748b'; c.font=`800 ${dt.cls==='same'?20:24}px ${F}`; c.fillText(dt.cls==='same'?'전후 비교 — 측정 오차 범위 안':dt.txt.replace(/^같은 항목 (\d+)개 비교: /,'전후(같은 $1개 항목) '),tx,y+240); } }
   // 3대 소견 칩
   y+=330; const issues=fs.filter(f=>f.level!=='ok').slice(0,3);
   c.fillStyle='#64748b'; c.font=`700 20px ${F}`; c.fillText(issues.length?'핵심 소견':'핵심 소견 — 주요 지표 정상',pad,y); y+=36;

@@ -41,7 +41,9 @@ function serve() {
 //      sway(px: 계속 좌우로 움직이는 사람)}
 function makeCamVideo(name, img, opt) {
   opt = opt || {}; const w = opt.w || 360, h = opt.h || 640, fps = opt.fps || 10, out = path.join(CACHE, name + '.y4m');
-  if (fs.existsSync(out) && !opt.force) return out;
+  // 캐시는 '이름 + 만든 조건'으로 확인한다 — 옵션이나 생성 방식이 바뀌었는데 이름이 같다고 옛 영상을 쓰면 테스트가 엉뚱한 영상으로 돈다
+  const sig = JSON.stringify({ v: 2, img: path.basename(img), opt: Object.assign({}, opt, { force: undefined }) }), sigFile = out + '.json';
+  if (fs.existsSync(out) && !opt.force && fs.existsSync(sigFile) && fs.readFileSync(sigFile, 'utf8') === sig) return out;
   const sc = opt.scale || 0.8, rot = (opt.rot || 0) * Math.PI / 180;
   const still = opt.still || 20, move = opt.move || 0, P = still + move, n = opt.sway ? 40 : P;
   let x = '(W-w)/2';
@@ -50,6 +52,7 @@ function makeCamVideo(name, img, opt) {
   const post = [rot ? `rotate=${rot}:fillcolor=0xd9d6d0` : null, 'noise=alls=3:allf=t', 'format=yuv420p'].filter(Boolean).join(',');
   const fc = `[0:v]scale=-2:${Math.round(h * sc)}[fg];[1:v][fg]overlay=x='${x}':y='(H-h)/2':eval=frame,${post}`;
   execSync(`ffmpeg -y -loglevel error -loop 1 -i "${img}" -f lavfi -i "color=c=0xd9d6d0:s=${w}x${h}:r=${fps}" -filter_complex "${fc}" -frames:v ${n} -r ${fps} -f yuv4mpegpipe "${out}"`, { stdio: 'inherit' });
+  fs.writeFileSync(sigFile, sig);
   return out;
 }
 

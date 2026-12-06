@@ -229,10 +229,13 @@ function repStat(series,seg,thr,how){
 function levelMin(v,ok,warn){ return v>=ok?'ok':v>=warn?'warn':'bad'; }
 function levelMax(v,ok,warn){ return v<=ok?'ok':v<=warn?'warn':'bad'; }
 
+// 분석 방식 세대. 4 = 반복별 정점 기준 통계 + 누운 몸통 방향 기준 다리 각(v3.0.1).
+// 저장된 결과의 v 가 이보다 낮으면 값(values)을 지금 지표로 쓰지 않는다(예: v3 의 다리 올리기는 일어나 앉으면 부풀었다).
+NGM.MOTION_V=4;
 // frames:[{t(ms),lm}] · opt:{aspect, roll, reps(라이브 카운트), romAdj(연령 보정°)}
 NGM.analyzeMotion=function(tid,frames,opt){
   opt=opt||{}; const aspect=opt.aspect||1, adj=opt.romAdj||0;
-  const R={v:3,tid,dur:+(frames.length?frames[frames.length-1].t/1000:0).toFixed(1),n:frames.length,reps:opt.reps||0,aspect:+aspect.toFixed(4),metrics:[],values:{},events:[],summary:''};
+  const R={v:NGM.MOTION_V,tid,dur:+(frames.length?frames[frames.length-1].t/1000:0).toFixed(1),n:frames.length,reps:opt.reps||0,aspect:+aspect.toFixed(4),metrics:[],values:{},events:[],summary:''};
   if(frames.length<10)return R;
   const F=frames.map(f=>toIso(NGM.normalizeView(f.lm,tid).lm,aspect,opt.roll||0));
   const sec=i=>+(frames[clamp(i,0,frames.length-1)].t/1000).toFixed(1);
@@ -453,25 +456,27 @@ NGM.score=function(map,opt){
 };
 // Before→After 변화 판정. 측정 오차(최소검출변화 = 1.96·√(uB²+uA²)) 안이면 '변화 없음'.
 // 가동범위(큰 값)가 아닌 지표는 '정상 범위 안에서의 움직임'을 변화로 치지 않는다 — 판정이 그 범위를 똑같이 정상으로 보기 때문.
-//  · 한쪽 방향 지표(max·min): 두 값을 정상 범위의 경계로 당겨 놓고 비교한다(eff).
-//    귀가 어깨보다 뒤에 있는 −14° → −2°, 무릎 간격 +15% → +2% 는 둘 다 정상이지 '악화'가 아니다. 10° → −14° 도 '24° 개선'이 아니라 경계(9°)까지의 1°다.
-//  · 좌우 기울기(absmax): 화면에 보이는 판정이 둘 다 정상이면 변화 없음. 한쪽이라도 정상 밖이면 실제 차이로 본다(6° → 1° 는 5° 개선).
-//  delta 는 화면에 보여 줄 실제 차이, eff 는 판정에 쓴 차이.
-// verdict: better | worse | same | flip(기운 쪽이 반대로 바뀜 — 크기는 비슷) | na
+//  · 화면에 보이는 판정(오차 감안)이 Before·After 둘 다 정상이면 → 변화 없음(bothOk).
+//    귀가 어깨보다 뒤에 있는 −14° → −2°, 무릎 간격 +15% → +2% 는 둘 다 정상이지 '악화'가 아니다.
+//  · 한쪽이라도 정상 밖이면 → 실제 차이(delta)가 최소검출변화를 넘을 때 개선·악화.
+//    (경계까지의 거리만 재면 '주의 → 정상'으로 바뀐 30° → 10° 가 "변화 없음"이 되어 표의 판정과 어긋난다.)
+//  · 좌우 기울기에서 크기는 비슷한데 기운 쪽만 반대로 바뀌었고 판정 단계도 같으면 → flip(방향 바뀜). 점수에는 변화 없음과 같게 쓴다.
+// verdict: better | worse | same | flip | na.  bothOk: 둘 다 정상이라서 same 인지(안내 문구용).
 NGM.change=function(key,before,after,uB,uA,opt){
   const d=NGM.DEF[key]; if(!d||typeof before!=='number'||typeof after!=='number'||!isFinite(before)||!isFinite(after))return {verdict:'na',delta:null,mdc:null};
   const ub=uB==null?d.sem:Math.max(uB,d.sem*0.6), ua=uA==null?d.sem:Math.max(uA,d.sem*0.6);
   const mdc=1.96*Math.sqrt(ub*ub+ua*ua);
-  const rom=!!ROM_KEYS[key], ok=d.ok+((opt&&opt.romAdj&&rom)?opt.romAdj:0);
-  let delta, eff, good;
-  if(d.kind==='min'){ delta=after-before; eff=rom?delta:Math.min(after,ok)-Math.min(before,ok); good=eff; }
-  else if(d.kind==='absmax'){ delta=Math.abs(after)-Math.abs(before);
-    const bothOk=NGM.judge(key,before,{u:uB==null?undefined:uB}).level==='ok'&&NGM.judge(key,after,{u:uA==null?undefined:uA}).level==='ok';
-    eff=bothOk?0:delta; good=-eff; }
-  else { delta=after-before; eff=Math.max(after,ok)-Math.max(before,ok); good=-eff; }
+  const rom=!!ROM_KEYS[key], adj=(opt&&opt.romAdj)||0;
+  const lvB=NGM.judge(key,before,{u:uB==null?undefined:uB,romAdj:adj}).level, lvA=NGM.judge(key,after,{u:uA==null?undefined:uA,romAdj:adj}).level;
+  const bothOk=!rom&&lvB==='ok'&&lvA==='ok';
+  let delta, good;
+  if(d.kind==='min'){ delta=after-before; good=delta; }
+  else if(d.kind==='absmax'){ delta=Math.abs(after)-Math.abs(before); good=-delta; }
+  else { delta=after-before; good=-delta; }
+  const eff=bothOk?0:delta;
   let verdict=Math.abs(eff)<mdc?'same':(good>0?'better':'worse');
-  if(verdict==='same'&&d.kind==='absmax'&&d.signed&&before*after<0&&Math.abs(before)>ok&&Math.abs(after)>ok&&Math.abs(after-before)>=mdc)verdict='flip';
-  return {delta,eff,mdc,verdict};
+  if(verdict==='same'&&!bothOk&&lvB===lvA&&d.kind==='absmax'&&d.signed&&before*after<0&&Math.abs(after-before)>=mdc)verdict='flip';
+  return {delta,eff,mdc,verdict,bothOk,lvB,lvA};
 };
 
 // ───────────────────────── 6. 기기 기울기 (중력) ─────────────────────────
@@ -529,10 +534,10 @@ NGM.medianPose=function(sets){
 // 거리: 몸 크기(뼈 길이로 추정한 키)가 영상 높이의 46~74%. 폰을 세로로 든 일반 카메라 기준 약 2~3m.
 //  더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다. 모델은 사람 영역을 잘라 256×256으로 줄여서 보므로,
 //  화면을 더 크게 채운다고 인식이 정밀해지지 않는다. 누운 검사는 몸이 영상의 긴 변을 따라 눕는다(긴 변의 60~98%).
-// 정지: 최근 0.4초 동안 핵심 관절이 제자리에서 흩어진 정도(관절별 위치 표준편차의 평균)가 키의 0.45% 미만.
+// 정지: 최근 0.4초 동안 핵심 관절의 이동 속도가 초당 키의 4% 미만(약 초속 7cm), 위치 흩어짐이 키의 0.9% 미만.
 //  예전 기준(프레임 사이 이동량)은 프레임률에 따라 달라졌다 — 초당 30장 기기에서는 초속 30cm로 움직여도 통과.
-//  0.45% = 예전 기준과 같은 수준의 인식 떨림은 허용하되, 실제 이동은 프레임률과 무관하게 초속 약 7cm에서 막는다(잠정값).
-NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillSpread:0.0045,stillWin:400,boneCv:0.10,sideYawMax:0.22,resetShift:0.02};
+//  속도는 창의 앞·뒤 절반 평균 위치 차이로 재므로 프레임마다 튀는 인식 떨림에는 둔하고 실제 이동에는 민감하다(잠정값).
+NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillSpeed:0.04,stillSpreadMax:0.009,stillHeadK:1.5,stillWin:400,boneCv:0.10,sideYawMax:0.22,resetShift:0.02};
 // 몸 크기 추정: 몸통(어깨 중점→골반 중점)·허벅지·정강이 길이를 키 대비 표준 비율로 나눈 값들 가운데 둘째로 큰 값.
 //  카메라 쪽으로 향한 뼈는 짧게 찍히므로 큰 쪽을 믿되, 하나가 튀는 것은 걸러낸다. 반환: 키 / 영상 높이 (자세·방향과 무관).
 //  '필요 관절의 세로 범위'로 재면 숙인 자세(전굴)나 코·발목을 안 쓰는 검사에서 같은 거리라도 값이 달라진다.
@@ -614,18 +619,30 @@ NGM.gate=function(a){
   // 가만히 서 있어도 흔들리고, 겹쳐 보이는 좌우 어깨·골반 사이 거리는 0에 가까워 변동률이 터진다.
   const hist=a.hist||[], ht=(a.histT&&a.histT.length===hist.length)?a.histT:null;
   const CORE0=[11,12,23,24,25,26,27,28].filter(i=>req.indexOf(i)>=0), CORE=CORE0.length>=3?CORE0:[11,12,23,24,25,26,27,28];
-  // 정지 창: 시각이 있으면 최근 0.4초(프레임이 드문 기기는 최근 4장), 없으면 최근 10장.
-  let win=hist.slice(-10), ready=hist.length>=6;
+  // 정지 창: 시각이 있으면 최근 0.4초(프레임이 드문 기기는 최근 4장), 없으면 최근 10장(초당 30장으로 가정).
+  let win=hist.slice(-10), wt=null, ready=hist.length>=6;
   if(ht){ const tN=ht[ht.length-1]; let k=ht.length-1; while(k>0&&tN-ht[k-1]<=G.stillWin)k--;
     if(ht.length-k<4)k=Math.max(0,ht.length-4);
-    win=hist.slice(k); const span=tN-ht[k]; ready=win.length>=3&&span>=G.stillWin*0.6&&span<=1600; }
-  let still=false, spread=null;
-  if(ready){ const ref=size0||0.6;
-    const grp=ids=>{ let sum=0,c=0; ids.forEach(i=>{ const ps=win.map(f=>f[i]).filter(p=>p&&(p.visibility||0)>.5); if(ps.length>=3){ sum+=Math.hypot(sd(ps.map(p=>p.x*asp))||0,sd(ps.map(p=>p.y))||0); c++; } }); return c?sum/c/ref:null; };
-    spread=grp(CORE);
+    win=hist.slice(k); wt=ht.slice(k); const span=tN-ht[k]; ready=win.length>=4&&span>=G.stillWin*0.6&&span<=1600; }
+  else wt=win.map((_,i)=>i*1000/30);
+  // 정지 = (1) 창의 앞 절반과 뒤 절반의 평균 위치 차이로 본 이동 속도가 초당 키의 4% 미만(약 초속 7cm)
+  //        (2) 창 안에서의 위치 흩어짐이 키의 0.9% 미만(빠르게 왔다 갔다 하는 움직임은 (1)에서 상쇄되므로 따로 막는다)
+  //  절반끼리 평균을 내면 프레임마다 튀는 인식 떨림은 상쇄되고 실제 이동만 남는다. 흩어짐 하나로만 재면 떨림과 느린 이동의
+  //  크기가 비슷해서, 가만히 서 있어도 떨림이 조금 큰 기기에서는 '정지'가 안 나와 촬영이 되지 않는다.
+  let still=false, spread=null, speed=null;
+  if(ready){ const ref=size0||0.6, h=win.length>>1, A=win.slice(0,h), B=win.slice(win.length-h);
+    const dtH=Math.max(1,mean(wt.slice(wt.length-h))-mean(wt.slice(0,h)))/1000; // 두 절반의 중심 시각 차(초)
+    const vis5=p=>p&&(p.visibility||0)>.5;
+    const grp=ids=>{ let sd0=0,dr=0,c=0; ids.forEach(i=>{ const ps=win.map(f=>f[i]).filter(vis5), pa=A.map(f=>f[i]).filter(vis5), pb=B.map(f=>f[i]).filter(vis5);
+        if(ps.length>=3&&pa.length&&pb.length){ sd0+=Math.hypot(sd(ps.map(p=>p.x*asp))||0,sd(ps.map(p=>p.y))||0);
+          dr+=Math.hypot((mean(pb.map(p=>p.x))-mean(pa.map(p=>p.x)))*asp,mean(pb.map(p=>p.y))-mean(pa.map(p=>p.y))); c++; } });
+      return c?{spread:sd0/c/ref,speed:dr/c/ref/dtH}:null; };
+    const body=grp(CORE);
+    if(body){ spread=body.spread; speed=body.speed; still=speed<G.stillSpeed&&spread<G.stillSpreadMax; }
     // 측면 자세 검사는 귀-어깨 관계를 재므로 머리도 멈춰 있어야 한다(몸만 보면 고개를 움직이는 중에도 '정지'로 통과한다).
-    if(tid==='lat'){ const ear=(lm[7]&&lm[8]&&(lm[8].visibility||0)>(lm[7].visibility||0))?8:7; const hs=grp([0,ear]); if(hs!=null)spread=Math.max(spread==null?0:spread,hs); }
-    still=spread!=null&&spread<G.stillSpread; }
+    // 머리는 두 점(코·보이는 쪽 귀)뿐이라 같은 떨림에도 값이 더 출렁인다 → 1.5배 기준으로 따로 본다.
+    if(still&&tid==='lat'){ const ear=(lm[7]&&lm[8]&&(lm[8].visibility||0)>(lm[7].visibility||0))?8:7; const hd=grp([0,ear]);
+      if(hd&&(hd.speed>=G.stillSpeed*G.stillHeadK||hd.spread>=G.stillSpreadMax*G.stillHeadK)){ still=false; spread=hd.spread; speed=hd.speed; } } }
   // wait = 아직 판단할 만큼 프레임이 쌓이지 않음(움직였다는 뜻이 아니다), still = 움직이는 중
   if(!ready)add('wait','그대로 잠시 멈춰 주세요'); else if(!still)add('still','그대로 잠시 멈춰 주세요');
   if(hist.length>=6){ const B=[[11,12],[23,24],[11,23],[12,24],[23,25],[24,26],[25,27],[26,28]].filter(([p,q2])=>CORE.indexOf(p)>=0&&CORE.indexOf(q2)>=0); let cs=0,cn=0;
@@ -633,7 +650,7 @@ NGM.gate=function(a){
       if(ls.length>=4){ const m=mean(ls), sdv=sd(ls)||0; if(m>=0.04){ cs+=sdv/m; cn++; } } }); // 화면에서 너무 짧은 뼈는 제외(변동률이 의미 없다)
     if(cn&&cs/cn>G.boneCv)add('unstable','인식이 불안정해요 — 배경과 조명을 확인해 주세요'); }
   // size = 몸 크기(키/영상 높이, 누운 검사는 키/영상 긴 변). span 은 예전 이름(같은 값) — 저장된 촬영 조건·After 거리 비교가 쓴다.
-  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx,spread};
+  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx,spread,speed};
 };
 
 root.NGM=NGM;

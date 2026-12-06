@@ -56,7 +56,20 @@ exports['자동 촬영: 조건이 맞으면 3회 반복 촬영 → 정밀 등급
       const single = Math.abs(calcM(s.pose, s.canvas.width, s.canvas.height, shotCtx('ant', 'B')).shoulderTilt - before[0]);
       return { d: Math.max(...before.map((v, i) => typeof v === 'number' ? Math.abs(v - after[i]) : 0)), dPose, g0, g1: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, single }; });
     assert.ok(rs.d < 1e-9, '복원 후 지표가 달라짐: ' + rs.d); assert.ok(rs.dPose <= 5.1e-6, '좌표 반올림 ' + rs.dPose); assert.equal(rs.g1, rs.g0); assert.equal(rs.nRep, 3);
-    return `어깨 ${s.m.shoulderTilt}° (3회 ${sp.join(' / ')}) · 오차 ±${s.u.toFixed(2)}° · 재분석 차 ${re.d.toExponential(1)}°`;
+    // 진짜 새로고침: 저장된 사진이 '측정한 그 사진'이어야 한다(예전에는 720px로 줄여 다시 압축해 저장 → 새로고침 뒤 재분석 값이 달라졌다)
+    const b4 = await page.evaluate(() => { const s = SHOTS.ant.B; return { m: shotMetrics('ant', 'B'), w: s.canvas.width, h: s.canvas.height, g: shotGrade('ant', 'B').g,
+      single: calcM(s.pose, s.canvas.width, s.canvas.height, shotCtx('ant', 'B')).shoulderTilt, pose: s.pose.map(p => p ? [p.x, p.y] : null) }; });
+    await page.waitForTimeout(800); // 사진 저장(IndexedDB) 대기
+    await page.reload({ waitUntil: 'domcontentloaded' });
+    await page.waitForFunction(() => typeof SHOTS === 'object' && SHOTS.ant && SHOTS.ant.B && SHOTS.ant.B.pose && SHOTS.ant.B.canvas && typeof calcM === 'function', null, { timeout: 40000, polling: 200 });
+    const rl = await page.evaluate(async b4 => { const s = SHOTS.ant.B, m = shotMetrics('ant', 'B');
+      await ensurePoseEngine(); const d = await detectStill(s.img, 'ant'); let mx = 0; d.landmarks.forEach((p, i) => { const q = b4.pose[i]; if (p && q) mx = Math.max(mx, Math.abs(p.x - q[0]), Math.abs(p.y - q[1])); });
+      return { w: s.canvas.width, h: s.canvas.height, dm: Math.max(...Object.keys(b4.m).map(k => Math.abs(b4.m[k] - m[k]))), mx, g: shotGrade('ant', 'B').g, nRep: s.meta && s.meta.nRep, reduced: !!(s.meta && s.meta.reduced),
+        re: Math.abs(calcM(d.landmarks, s.canvas.width, s.canvas.height, shotCtx('ant', 'B')).shoulderTilt - b4.single) }; }, b4);
+    assert.deepEqual([rl.w, rl.h], [b4.w, b4.h], '새로고침 뒤 사진 크기가 달라짐(축소 저장)'); assert.equal(rl.reduced, false);
+    assert.ok(rl.dm < 1e-3, '새로고침 뒤 지표가 달라짐: ' + rl.dm); assert.equal(rl.g, b4.g); assert.equal(rl.nRep, 3);
+    assert.ok(rl.mx < 2e-4 && rl.re < 0.02, `새로고침 뒤 재분석이 촬영 때와 다름: 좌표 ${rl.mx}, 어깨 ${rl.re}°`);
+    return `어깨 ${s.m.shoulderTilt}° (3회 ${sp.join(' / ')}) · 오차 ±${s.u.toFixed(2)}° · 재분석 차 ${re.d.toExponential(1)}° · 새로고침 뒤 재분석 차 ${rl.re.toExponential(1)}°`;
   });
 
 // 폰이 기울어진 채 찍어도(센서가 기울기를 알려 주면) 같은 값이 나와야 한다
@@ -143,8 +156,36 @@ exports['반복 촬영: 자세를 풀지 않고 가만히 서 있으면 9초 뒤
     const s = await snapshot(page, 'ant', 'B'), sem = await page.evaluate(() => NGM.DEF.shoulderTilt.sem);
     assert.equal(s.meta.nRep, 3); assert.ok(s.meta.reps.slice(1).every(r => r.noReset === true), '2·3번째 촬영은 자세를 풀지 않은 것으로 기록: ' + JSON.stringify(s.meta.reps.map(r => r.noReset)));
     assert.equal(s.grade.g, 'B'); assert.match(s.grade.why, /자세를 풀지 않았/);
-    assert.ok(s.u >= sem - 1e-9, `오차 폭을 줄이면 안 된다: ${s.u} (기본 ${sem})`);
+    assert.ok(Math.abs(s.u - sem * 1.5) < 1e-6 || s.u > sem * 1.5, `오차 폭은 1회 촬영(기본의 1.5배 = ${sem * 1.5})보다 좁으면 안 된다: ${s.u}`);
     assert.ok(Date.now() - t0 > 18000, '자세 풀기를 9초씩 두 번 기다렸어야 한다');
     return `3회 촬영 · 등급 ${s.grade.label} — ${s.grade.why} · 오차 ±${s.u.toFixed(2)}°`;
   });
+
+// 전면 카메라(셀프 촬영): 미리보기는 거울처럼 좌우 반전으로 보이고, 같은 폰 기울기가 영상에는 반대 방향으로 찍힌다.
+// 기울기 보정의 부호와 '가운데로' 안내 방향이 이 경로에서도 맞는지 — 실제 앱의 카메라 열기부터 저장까지.
+exports['전면 카메라(거울 표시): 기울기 보정 부호가 맞고, "가운데로" 안내는 화면에 보이는 방향'] = async () => {
+  const back = await withCam(makeCamVideo('cam_rot0', IMG, { still: 30 }), async page => {
+    await startOrientation(page, { tilt: 0 });
+    assert.ok(await shoot(page, 'ant', 'B', 40000, { reps: false }), '기준 촬영 실패');
+    return snapshot(page, 'ant', 'B');
+  });
+  const front = await withCam(makeCamVideo('cam_rot2', IMG, { still: 30, rot: 2 }), async page => {
+    await page.evaluate(() => { _camFacing = 'user'; });
+    // 영상 내용이 시계 방향으로 2° 기운 것 = 후면 카메라라면 폰을 반시계로 2°, 전면 카메라라면 시계로 2° 기울인 것
+    await startOrientation(page, { tilt: 2 });
+    assert.ok(await shoot(page, 'ant', 'B', 40000, { reps: false }), '전면 카메라 자동 촬영 안 됨: ' + JSON.stringify(await page.evaluate(() => ({ g: _lastGate, mir: _camMirrored, lv: levelNow() }))));
+    const snap = await snapshot(page, 'ant', 'B');
+    const hint = await page.evaluate(() => { const lm = SHOTS.ant.B.pose.map(p => p ? { ...p, x: p.x - 0.22 } : p); camTid = 'ant'; _camAspect = SHOTS.ant.B.canvas.width / SHOTS.ant.B.canvas.height;
+      const msg = mir => { _camMirrored = mir; _liveHist = []; _liveHistT = []; const f = _poseQuality(lm).fails.find(x => x.code === 'center'); return f ? f.msg : null; };
+      return { front: msg(true), back: msg(false) }; });
+    return { snap, hint };
+  });
+  assert.equal(front.snap.meta.facing, 'user', '전면 카메라로 기록돼야 한다'); assert.equal(back.meta.facing, 'environment');
+  assert.ok(Math.abs(front.snap.meta.roll - 2) < 0.3, `전면 카메라의 기울기 부호: 기록된 값 ${front.snap.meta.roll} (기대 +2)`);
+  const dRaw = Math.abs(front.snap.raw - back.raw), dFix = Math.abs(front.snap.m.shoulderTilt - back.m.shoulderTilt), dSp = Math.abs(front.snap.m.spineAngle - back.m.spineAngle);
+  assert.ok(dRaw > 1.4, `보정 전에는 기울기만큼 달라야 한다(실제 ${dRaw.toFixed(2)}°)`);
+  assert.ok(dFix < 0.6 && dSp < 0.6, `전면 카메라 보정 후 차이: 어깨 ${dFix.toFixed(2)}°, 몸통 ${dSp.toFixed(2)}° — 부호가 거꾸로면 4° 가까이 벌어진다`);
+  assert.match(front.hint.back, /화면 오른쪽/, '후면: 원본에서 왼쪽에 치우침 = 화면 왼쪽 → 오른쪽으로'); assert.match(front.hint.front, /화면 왼쪽/, '전면(거울 표시): 화면에서는 오른쪽에 보임 → 왼쪽으로');
+  return `전면 기울기 ${front.snap.meta.roll.toFixed(2)}° 기록 · 보정 후 차이 어깨 ${dFix.toFixed(2)}° · 안내 "${front.hint.front}"`;
+};
 
