@@ -221,7 +221,8 @@ test('변화 판정: 측정 오차 안이면 "변화 없음"', () => {
   // 정상 범위 안에서의 움직임은 변화가 아니다(판정이 둘 다 정상인데 "악화"가 뜨면 안 된다)
   assert.equal(NGM.change('headOffsetAngle', -14, -2).verdict, 'same', '귀가 어깨보다 뒤: 둘 다 정상');
   assert.equal(NGM.change('headOffsetAngle', -2, -14).verdict, 'same');
-  assert.equal(NGM.change('headOffsetAngle', 10, -14).verdict, 'same', '경계(9°)까지 1°만 좋아진 것 — 24° 개선이 아니다');
+  assert.equal(NGM.change('headOffsetAngle', 10, -14, 3, 3).verdict, 'same', '오차를 감안하면 10°도 기준 범위 — 24° 개선이 아니다');
+  assert.equal(NGM.change('headOffsetAngle', 10, -14, 3, 3).bothOk, true);
   assert.equal(NGM.change('kneeTrack', 15, 2).verdict, 'same', '무릎 간격 +15% → +2%: 둘 다 정상');
   assert.equal(NGM.change('kneeTrack', -30, 0).verdict, 'better');
   assert.equal(NGM.change('trunkShin', -8, 10).verdict, 'same');
@@ -235,6 +236,18 @@ test('변화 판정: 측정 오차 안이면 "변화 없음"', () => {
   assert.equal(NGM.change('shoulderTilt', 6, -6, 0.72, 0.72).verdict, 'flip');
   assert.equal(NGM.change('shoulderTilt', 2, -2, 0.72, 0.72).verdict, 'same', '정상 범위 안에서 방향만 바뀐 것은 변화가 아니다');
   assert.equal(NGM.change('shoulderTilt', 6, -1, 0.72, 0.72).verdict, 'better');
+  // 판정 단계가 바뀐 변화(주의 → 정상)는 실제 차이로 본다 — 표에는 단계가 바뀌었는데 "변화 없음"이면 안 된다
+  assert.equal(NGM.change('trunkShin', 30, 10, 5, 5).verdict, 'better'); assert.equal(NGM.change('trunkShin', 10, 30, 5, 5).verdict, 'worse');
+  assert.equal(NGM.change('kneeTrack', -16, 0, 4, 4).verdict, 'better');
+  assert.equal(NGM.change('headOffsetAngle', 12, 2, 1.8, 1.8).verdict, 'better');
+  assert.equal(NGM.change('trunkShin', 30, 10, 5, 5).bothOk, false);
+  // '방향 바뀜'은 둘 다 정상이 아닐 때, 판정 단계가 같을 때만
+  for (const [b, a, u] of [[3.5, -3.5, 1.2], [4, -4, 1.8], [3.4, -3.3, 0.72]]) { const c = NGM.change('shoulderTilt', b, a, u, u);
+    assert.equal(c.verdict, 'same', `${b} → ${a} (오차 ${u}): 둘 다 수평 범위인데 '${c.verdict}'`); assert.equal(c.bothOk, true); }
+  for (const [b, a] of [[3.5, -5.4], [-4, 5.9]]) { const c = NGM.change('shoulderTilt', b, a, 0.72, 0.72);
+    assert.notEqual(c.verdict, 'flip', `${b} → ${a}: 단계가 바뀌는데(정상 → 주의) "크기는 비슷"이라고 하면 안 된다`); assert.notEqual(c.lvB, c.lvA); }
+  // 가동범위는 연령 보정 목표가 달라도 실제 차이로 본다
+  assert.equal(NGM.change('slrAngleL', 62, 75, 4, 4, { romAdj: -10 }).verdict, 'better');
 });
 
 test('기울기: beta·gamma → 영상 좌우 기울기·앞뒤 숙임 (화면 방향·카메라 방향 포함)', () => {
@@ -493,6 +506,15 @@ test('촬영 게이트 — 가운데 안내는 화면에 보이는 방향(전면
   assert.ok(g.fails.some(x => x.code === 'still'), '고개를 움직이는 중에는 통과하면 안 된다: ' + JSON.stringify(g.fails));
   const calm = Array(10).fill(fix(mk(3)));
   assert.equal(NGM.gate({ lm: calm[9], tid: 'lat', hist: calm, histT, aspect: asp }).ok, true);
+  // 인식 떨림(키의 0.3%)만 있는 가만히 선 사람: 머리 두 점 때문에 측면 검사만 유독 안 찍히면 안 된다(여러 난수·프레임률)
+  for (const fps of [8, 30]) for (const tid of ['lat', 'ant']) { let okN = 0, n = 0;
+    for (let seed = 1; seed <= 6; seed++) { let sd = seed * 7919; const rnd = () => { sd = (sd * 1103515245 + 12345) % 2147483648; return sd / 2147483648; };
+      const gs = () => { let v = 0; for (let i = 0; i < 12; i++) v += rnd(); return v - 6; };
+      const base = tid === 'lat' ? fix(mk(3)) : project(toPlane(standing(), 'front'), { ...f, scale: 4.6 }), st = 170 * 4.6;
+      const frames = Array.from({ length: Math.round(fps * 3) }, () => base.map(p => p ? { ...p, x: p.x + gs() * 0.003 * st / f.W, y: p.y + gs() * 0.003 * st / f.H } : p));
+      for (let i = Math.round(fps); i < frames.length; i++) { const k = Math.max(0, i - 29); const r = NGM.gate({ lm: frames[i], tid, hist: frames.slice(k, i + 1), histT: frames.slice(k, i + 1).map((_, j) => (k + j) * 1000 / fps), aspect: asp });
+        n++; if (!r.fails.some(x => x.code === 'still' || x.code === 'wait')) okN++; } }
+    assert.ok(okN / n > 0.8, `${tid} ${fps}fps: 떨림 0.3%에서 '정지' 비율 ${(okN / n * 100).toFixed(0)}%`); }
   // 정면 검사는 고개 움직임을 보지 않는다(재는 대상이 아니다)
   const front = [0, 2, 4, 6, 8, 8, 6, 4, 2, 0].map(c => project(toPlane(pose.headForward(standing(), c), 'front'), { ...f, scale: 4.6 }));
   assert.equal(NGM.gate({ lm: front[9], tid: 'ant', hist: front, histT, aspect: asp }).ok, true);

@@ -7,7 +7,7 @@
 //       N번 넣고, 앱이 실제로 쓰는 함수(detectStill → calcM → NGM.judge)가 내는 값의 흩어짐과
 //       판정이 뒤집히는 비율을 잰다. docs/vapor-benchmark-2026-11.md 3장과 같은 조건이다.
 //
-// 실행:  node tools/repeat-test/run.js            (N=30, 세션 20)
+// 실행:  node tools/repeat-test/run.js            (N=30, 세션 60 — 약 20분)
 //        N=10 SESS=6 node tools/repeat-test/run.js  (빠르게)
 // 필요:  playwright(크로미움). 모델·샘플 사진은 tools/.cache 로 내려받는다.
 //
@@ -16,13 +16,19 @@
 // 판정 안정성: 한 세션 = 자세를 풀었다 다시 선 3회 촬영(조건 D)의 중앙값 + 오차 감안 판정.
 //       비교 대상(예전 방식) = 1회 촬영 값을 폰 기울기 보정 없이 3°/5° 기준으로 바로 판정.
 //
+// 판정 안정성 읽는 법:
+//   · '다시 찍으면 판정이 달라질 확률' = 1 − Σp² (무작위로 고른 두 세션의 판정이 다를 확률). '가장 흔한 판정이 아닌 비율'보다 크다.
+//   · 0번 관찰됐다고 0%가 아니다. n세션에서 0번이면 실제 비율의 95% 상한은 1 − 0.05^(1/n) (20세션 14%, 60세션 4.9%).
+//   · '값 그대로 판정'은 평균 측정값을 오차 감안 없이 판정한 단계다. 지금 방식이 이와 다르게 나오면(예: 3.1° → 수평 범위)
+//     그것은 '기준을 확실히 넘을 때만 표시'하기로 한 설계의 결과이지 재현성이 좋아진 것만은 아니다 — 함께 본다.
+//
 // 한계: 사진 한 장을 다시 배치한 합성 실험이다. 실제 현장의 자세 흔들림·옷 주름·카메라 높이 차이는
 //       들어 있지 않으므로 아래 수치는 '가장 좋은 경우'다. 현장 재현성은 실제 회원 반복 측정으로 따로 재야 한다.
 // ─────────────────────────────────────────────────────────────────────────────
 'use strict';
 const path = require('path');
 const { launch } = require(path.join(__dirname, '../e2e/harness.js'));
-const N = +(process.env.N || 30), SESS = +(process.env.SESS || 20), TIER = process.env.TIER || 'full';
+const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = process.env.TIER || 'full';
 
 (async () => {
   const h = await launch({ tier: TIER });
@@ -60,10 +66,12 @@ const N = +(process.env.N || 30), SESS = +(process.env.SESS || 20), TIER = proce
           const u = Math.max(d.sem * 0.6, 1.25 * (NGM.util.sd(vs) || 0) / Math.sqrt(vs.length)), med = NGM.util.med(vs);
           let lv = NGM.judge(k, med, { u }).level; if (lv === 'bad' && !(vs.every(v => v > 0) || vs.every(v => v < 0))) lv = 'warn';
           o[k] = { now: lv, old: NGM.judge(k, reps[0][k + 'Raw']).level, med }; }); return o; };
-      const flips = arr => { const cnt = {}; arr.forEach(v => cnt[v] = (cnt[v] || 0) + 1); const top = Math.max(...Object.values(cnt)); return { rate: 1 - top / arr.length, cnt }; };
+      const flips = arr => { const cnt = {}; arr.forEach(v => cnt[v] = (cnt[v] || 0) + 1); const n = arr.length, top = Math.max(...Object.values(cnt));
+        const pair = 1 - Object.values(cnt).reduce((s, c) => s + (c / n) * (c / n), 0); // 두 세션의 판정이 다를 확률
+        return { rate: 1 - top / n, pair, n, cnt, upper0: 1 - Math.pow(0.05, 1 / n) }; };
       res.verdict = {};
       for (const lean of [0, 4]) { const S = []; for (let i = 0; i < SESS; i++) S.push(await judgeSession(lean));
-        res.verdict[lean] = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { res.verdict[lean][k] = { mean: NGM.util.mean(S.map(s => s[k].med)), now: flips(S.map(s => s[k].now)), old: flips(S.map(s => s[k].old)) }; }); }
+        res.verdict[lean] = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { const mv = NGM.util.mean(S.map(s => s[k].med)); res.verdict[lean][k] = { mean: mv, plain: NGM.judge(k, mv).level, now: flips(S.map(s => s[k].now)), old: flips(S.map(s => s[k].old)) }; }); }
       return res;
     }, { N, SESS });
 
@@ -73,11 +81,13 @@ const N = +(process.env.N || 30), SESS = +(process.env.SESS || 20), TIER = proce
     console.log('| 지표 | C 재촬영 | D 재촬영+폰 ±2° (보정) | D 보정 안 했을 때 |');
     console.log('|---|---|---|---|');
     for (const k of Object.keys(out.spread)) { const s = out.spread[k]; console.log(`| ${KO[k]} | ${f(s.C.sd)} / ${f(s.C.range, 1)} | ${f(s.D.sd)} / ${f(s.D.range, 1)} | ${f(s.Draw.sd)} / ${f(s.Draw.range, 1)} |`); }
-    console.log(`\n판정이 뒤집히는 비율 — ${out.SESS}세션 (조건 D)\n`);
-    console.log('| 사람의 실제 기울기 | 지표 | 평균 측정값 | 지금: 3회 중앙값 + 오차 감안 | 예전: 1회 · 보정 없음 · 값 그대로 |');
+    const LV = { ok: '정상', warn: '주의', bad: '관리' }, cnt = c => Object.keys(c).map(k2 => `${LV[k2] || k2} ${c[k2]}`).join(' · ');
+    const pr = x => x.pair === 0 ? `0% (${x.n}세션 중 0번 — 95% 상한 ${f(x.upper0 * 100, 0)}%)` : `${f(x.pair * 100, 0)}%`;
+    console.log(`\n다시 찍으면 판정이 달라질 확률 — ${out.SESS}세션 (조건 D)\n`);
+    console.log('| 사람의 실제 기울기 | 지표 | 평균 측정값 (값 그대로 판정) | 지금: 3회 중앙값 + 오차 감안 | 예전: 1회 · 보정 없음 · 값 그대로 |');
     console.log('|---|---|---|---|---|');
     for (const lean of Object.keys(out.verdict)) for (const k of Object.keys(out.verdict[lean])) { const v = out.verdict[lean][k];
-      console.log(`| 사진 그대로${+lean ? ` + ${lean}°` : ''} | ${KO[k]} | ${f(v.mean, 1)}° | ${f(v.now.rate * 100, 0)}% ${JSON.stringify(v.now.cnt)} | ${f(v.old.rate * 100, 0)}% ${JSON.stringify(v.old.cnt)} |`); }
+      console.log(`| 사진 그대로${+lean ? ` + ${lean}°` : ''} | ${KO[k]} | ${f(v.mean, 1)}° (${LV[v.plain] || v.plain}) | ${pr(v.now)} — ${cnt(v.now.cnt)} | ${pr(v.old)} — ${cnt(v.old.cnt)} |`); }
     console.log('\n※ 사진 한 장을 다시 배치한 합성 실험(가장 좋은 경우). 현장 재현성은 실제 회원 반복 측정으로 따로 재야 한다.');
     if (h.errors.length) console.log('페이지 오류:', h.errors);
   } finally { await h.close(); }

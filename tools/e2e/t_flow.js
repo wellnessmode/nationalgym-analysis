@@ -97,7 +97,7 @@ exports['동작 검사 녹화: 영상 전체 분석값이 지표·등급·화면
     await page.evaluate(HELPERS); await startOrientation(page, { tilt: 0 });
     const r = await page.evaluate(async ({ frames, peak }) => {
       startAnalysis('full'); openCam('sh_flex_l', 'B');
-      await new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { if (poseLMVideo && document.getElementById('camVid').videoWidth && levelSteady()) { clearInterval(iv); res(); } else if (Date.now() - t0 > 40000) { clearInterval(iv); rej(new Error('카메라 준비 시간 초과')); } }, 100); });
+      await new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { if (poseLMVideo && document.getElementById('camVid').videoWidth && levelSteady() && _lastGate && _lastGate.ok) { clearInterval(iv); res(); } else if (Date.now() - t0 > 40000) { clearInterval(iv); rej(new Error('카메라 준비·촬영 조건 충족 시간 초과: ' + JSON.stringify(_lastGate))); } }, 100); });
       startRecord();
       await new Promise(r => setTimeout(r, 700));
       _recFrames = frames; _recReps = 3; _recBest = { score: 170, lm: peak, img: _grabFrame() }; // 타임라인을 합성 골격으로 교체
@@ -115,9 +115,9 @@ exports['동작 검사 녹화: 영상 전체 분석값이 지표·등급·화면
       out.edited = shotMetrics('sh_flex_l', 'B').shoulderAbductionL;
       return out;
     }, { frames, peak });
-    assert.equal(r.meta.src, 'video'); assert.equal(r.g.g, r.meta.gateOk ? 'A' : 'B');
+    assert.equal(r.meta.src, 'video'); assert.equal(r.meta.gateOk, true, '거치·수평·화면 안 — 녹화 시작 조건이 충족으로 기록돼야 한다: ' + r.meta.issue); assert.equal(r.meta.mounted, true); assert.equal(r.g.g, 'A');
     assert.ok(Math.abs(r.v - 170) < 1.5, `영상 분석값(반복 최대의 중앙값) ${r.v}`);
-    assert.equal(r.motion.v, 3); assert.equal(r.motion.reps, 3); assert.ok(r.motion.keys.includes('shoulderAbductionL'));
+    assert.equal(r.motion.v, 4, '분석 방식 세대'); assert.equal(r.motion.reps, 3); assert.ok(r.motion.keys.includes('shoulderAbductionL'));
     assert.match(r.local, /왼팔 들기 170°/); assert.match(r.panel, /동작 분석 — 3회/); assert.ok(r.stored);
     assert.deepEqual(r.findings, [['왼팔 가동범위 제한', 'ok']]); assert.equal(r.sub.flex, 100);
     assert.ok(Math.abs(r.edited - 120) < 3, `점을 고친 뒤 값 ${r.edited}`);

@@ -65,15 +65,81 @@ exports['예전 버전이 저장한 기록: 좌표·동작 분석을 읽되 참�
     await idbSet(LS + '_img_post_B', url); localStorage.setItem(LS + '_pose_post_B', JSON.stringify(lm));
     await idbSet(LS + '_img_sh_flex_l_B', url); localStorage.setItem(LS + '_pose_sh_flex_l_B', JSON.stringify({ v: 2, edited: false, lm }));
     localStorage.setItem(LS + '_motion_sh_flex_l_B', JSON.stringify({ dur: 9.1, n: 200, reps: 3, metrics: [{ label: '외전 최대각', val: '171', unit: '°', level: 'ok' }, { label: '어깨 으쓱임', val: '12', unit: '%', level: 'warn' }], events: [], summary: '' }));
-    for (const tid of ['ant', 'post', 'sh_flex_l']) { loadImg(tid, 'B', url, true); await __wait(tid, 'B', 20000); }
+    // v3.0.0 이 저장한 동작 분석(값은 있지만 계산 방식이 예전 세대) — 이것도 지금 지표로 쓰면 안 된다
+    await idbSet(LS + '_img_sh_flex_r_B', url); localStorage.setItem(LS + '_pose_sh_flex_r_B', JSON.stringify({ v: 3, edited: false, lm, meta: { v: 3, src: 'video', roll: 0, mounted: true, gateOk: true } }));
+    localStorage.setItem(LS + '_motion_sh_flex_r_B', JSON.stringify({ v: 3, dur: 9, n: 200, reps: 3, values: { shoulderAbductionR: 171 }, metrics: [{ key: 'shoulderAbductionR', label: '팔 옆으로 들기 최대각', val: '171', unit: '°', level: 'ok', tier: 'A' }], events: [], summary: '' }));
+    for (const tid of ['ant', 'post', 'sh_flex_l', 'sh_flex_r']) { loadImg(tid, 'B', url, true); await __wait(tid, 'B', 20000); }
     await new Promise(r => setTimeout(r, 500));
     const g = tid => shotGrade(tid, 'B'), m = shotMetrics('sh_flex_l', 'B');
     return { ant: { meta: SHOTS.ant.B.meta, g: g('ant'), edited: SHOTS.ant.B.poseEdited }, post: { meta: SHOTS.post.B.meta, g: g('post'), edited: SHOTS.post.B.poseEdited, hip: hipMarked(SHOTS.post.B), hasHip: 'hipTilt' in shotMetrics('post', 'B') },
+      v3: { v: shotMetrics('sh_flex_r', 'B').shoulderAbductionR, panel: (document.getElementById('mp_sh_flex_r_B') || {}).innerText, u: shotUncert('sh_flex_r', 'B', 'shoulderAbductionR') },
       sh: { v: m.shoulderAbductionL, panel: (document.getElementById('mp_sh_flex_l_B') || {}).innerText, findings: buildFindings('B').filter(f => /가동범위/.test(f.sym)).map(f => f.level), hasMotion: !!SHOTS.sh_flex_l.B.motion } };
   });
   assert.equal(r.ant.meta.src, 'legacy'); assert.equal(r.ant.g.g, 'C'); assert.match(r.ant.g.why, /예전 기록/); assert.equal(r.ant.edited, false);
   assert.equal(r.post.edited, true, '레거시 배열 형식 = 수동 편집본'); assert.equal(r.post.hip, false, '어느 점을 고쳤는지 모르면 골반 지정으로 보지 않는다'); assert.equal(r.post.hasHip, false);
   assert.ok(r.sh.hasMotion); assert.match(r.sh.panel, /예전 방식 분석/);
   assert.ok(r.sh.v < 60, `예전 영상 분석의 171°를 지표로 가져오면 안 된다(대표 사진 값 사용): ${r.sh.v}`);
+  assert.ok(r.v3.v < 60, `v3.0.0 영상 분석값(계산 방식이 다름)도 지표로 쓰면 안 된다: ${r.v3.v}`); assert.match(r.v3.panel, /예전 방식 분석/);
   return `예전 기록 등급 ${r.ant.g.label} · 외전(사진) ${r.sh.v.toFixed(0)}°`;
 });
+
+exports['점 편집·초기화·표시: 살짝 누른 점은 편집이 아니다 / 초기화는 회원 정보·AI 기록까지 지운다 / 참고 지표는 판정하지 않는다'] = () => withApp(async page => {
+  await page.evaluate(HELPERS);
+  const r = await page.evaluate(async () => {
+    startAnalysis('full');
+    await __upload('ant', 'B', __frame(await __load('/_cache/img/front.jpg')));
+    __asLive('ant', 'B', [{ shoulderTilt: 0.4, spineAngle: 0.1 }, { shoulderTilt: 0.5, spineAngle: 0.2 }, { shoulderTilt: 0.6, spineAngle: 0.3 }]);
+    const s = SHOTS.ant.B, cv = s.canvas, rc = cv.getBoundingClientRect();
+    const at = i => ({ x: rc.left + s.pose[i].x * rc.width, y: rc.top + s.pose[i].y * rc.height });
+    const ev = (type, x, y) => cv.dispatchEvent(new PointerEvent(type, { clientX: x, clientY: y, pointerId: 1, bubbles: true, cancelable: true }));
+    const snap = () => ({ ed: (s.editedIdx || []).slice(), edited: !!s.poseEdited, v: shotMetrics('ant', 'B').shoulderTilt, hip: hipMarked(s), hasHip: 'hipTilt' in shotMetrics('ant', 'B') });
+    togglePoseEdit('ant', 'B');
+    const before = snap();
+    // 1) 어깨·골반 두 점을 누르기만 함(옮기지 않음)
+    for (const i of [11, 23, 24]) { const p = at(i); ev('pointerdown', p.x, p.y); ev('pointerup', p.x, p.y); }
+    const tapped = snap();
+    // 2) 손가락이 1px 떨린 정도
+    { const p = at(11); ev('pointerdown', p.x, p.y); ev('pointermove', p.x + 0.6, p.y + 0.4); ev('pointerup', p.x + 0.6, p.y + 0.4); }
+    const jiggled = snap();
+    // 3) 실제로 끌어 옮김(골반 두 점)
+    for (const i of [23, 24]) { const p = at(i); ev('pointerdown', p.x, p.y); ev('pointermove', p.x + 6, p.y - 5); ev('pointerup', p.x + 6, p.y - 5); }
+    const dragged = snap();
+    togglePoseEdit('ant', 'B');
+    // 표시: 참고 지표는 개선·악화를 붙이지 않는다 / 머리 위치 음수 / 변화 없음의 이유
+    const disp = { c: mChange('trunkLeanLat', 2, 14, 3, 3), c2: mChange('squatDrop', 30, 46, 5, 5), head: mNum('headOffsetAngle', -14), headPos: mNum('headOffsetAngle', 12),
+      inBand: mChange('headOffsetAngle', -14, -2, 3, 3), warnOk: mChange('trunkShin', 30, 10, 5, 5), flip: mChange('shoulderTilt', 6, -6, 0.72, 0.72), okok: mChange('shoulderTilt', 3.5, -3.5, 1.2, 1.2) };
+    // 반복 촬영 사이 '자세 풀기' 추적: 인식이 두세 프레임 끊긴 것·한 프레임만 달라진 것은 인정하지 않는다
+    const rel = (() => { camTid = 'ant'; _camAspect = 720 / 1280; const ref = s.pose.map(p => p ? { ...p } : p), moved = ref.map((p, i) => p && (i === 25 || i === 27) ? { ...p, y: p.y - 0.06 } : p);
+      const run = seq => { _resetRepState(); _repRef = ref; let t = 1000; seq.forEach(([lm, dt]) => { t += dt; _repTrack(lm, t); }); const r = _repReleased(); _resetRepState(); return r; };
+      return { still: run(Array(60).fill([ref, 33])), drop3: run([[ref, 33], [null, 33], [null, 33], [null, 33], [ref, 33], [ref, 33]]), oneFrameSlow: run([[ref, 200], [moved, 200], [ref, 200], [ref, 200]]),
+        step: run([[ref, 33], [moved, 33], [moved, 33], [moved, 33], [moved, 33], [moved, 33], [ref, 33]]), stepSlow: run([[ref, 200], [moved, 200], [moved, 200], [ref, 200]]), gone: run([[ref, 33], ...Array(20).fill([null, 33]), [ref, 33]]) }; })();
+    // 초기화: 회원 정보·AI 기록·스냅숏까지
+    document.getElementById('cName').value = '김회원'; document.getElementById('cAge').value = '63'; document.getElementById('cGender').value = 'F';
+    AI_HISTORY.narrative.ant = { results: [{ text: '이전 회원 소견' }], active: 0 }; TRAINER_ONLY.finalReport = '이전 회원 메모';
+    await idbSet(LS + '_snapshot', { meta: { name: '김회원' } });
+    const adjBefore = _ageRomAdj();
+    window.confirm = () => true; await clearAll();
+    const cleared = { name: document.getElementById('cName').value, age: document.getElementById('cAge').value, gender: document.getElementById('cGender').value, adj: _ageRomAdj(),
+      ai: Object.keys(AI_HISTORY.narrative).length, tr: TRAINER_ONLY.finalReport, snap: await idbGet(LS + '_snapshot'), img: await idbGet(LS + '_img_ant_B'), pose: localStorage.getItem(LS + '_pose_ant_B'), shot: !!(SHOTS.ant.B && SHOTS.ant.B.img) };
+    return { before, tapped, jiggled, dragged, disp, adjBefore, cleared, rel };
+  });
+  // 누르기만 한 점은 편집이 아니다: 반복 촬영 중앙값이 유지되고 골반 높이가 켜지지 않는다
+  assert.deepEqual(r.tapped.ed, [], '누르기만 했는데 편집한 점으로 기록됨'); assert.equal(r.tapped.edited, false); assert.equal(r.tapped.hasHip, false);
+  assert.ok(Math.abs(r.tapped.v - 0.5) < 1e-9 && Math.abs(r.before.v - 0.5) < 1e-9, `반복 촬영 중앙값(0.5°)이 유지돼야 한다: ${r.before.v} → ${r.tapped.v}`);
+  assert.deepEqual(r.jiggled.ed, [], '1px 떨림은 편집이 아니다');
+  // 실제로 옮긴 점은 기록되고, 골반 두 점을 옮기면 골반 높이가 표시된다
+  assert.deepEqual(r.dragged.ed.slice().sort(), [23, 24]); assert.equal(r.dragged.edited, true); assert.equal(r.dragged.hip, true); assert.equal(r.dragged.hasHip, true);
+  // 표시
+  assert.equal(r.disp.c.verdict, 'na'); assert.match(r.disp.c.txt, /^참고 \+12°$/); assert.equal(r.disp.c.cls, 'same'); assert.match(r.disp.c2.txt, /^참고 \+16%$/);
+  assert.match(r.disp.head, /14°\(귀가 어깨보다 뒤\)/); assert.equal(r.disp.headPos, '12°');
+  assert.equal(r.disp.inBand.txt, '변화 없음'); assert.match(r.disp.inBand.tip, /정상 범위 안/);
+  assert.match(r.disp.warnOk.txt, /^개선/, '주의 → 정상으로 바뀐 변화는 개선'); assert.equal(r.disp.flip.txt, '방향 바뀜'); assert.equal(r.disp.okok.txt, '변화 없음');
+  // 자세 풀기 인정 조건
+  assert.deepEqual(r.rel, { still: false, drop3: false, oneFrameSlow: false, step: true, stepSlow: true, gone: true }, '자세 풀기 판정: ' + JSON.stringify(r.rel));
+  // 초기화
+  assert.equal(r.adjBefore, -10, '63세 → 가동범위 목표 완화가 걸려 있었어야 의미 있는 검사');
+  assert.deepEqual({ name: r.cleared.name, age: r.cleared.age, gender: r.cleared.gender, adj: r.cleared.adj, ai: r.cleared.ai, tr: r.cleared.tr }, { name: '', age: '', gender: 'M', adj: 0, ai: 0, tr: '' }, '초기화 뒤 이전 회원 정보가 남음');
+  assert.equal(r.cleared.snap, undefined); assert.equal(r.cleared.img, undefined); assert.equal(r.cleared.pose, null); assert.equal(r.cleared.shot, false);
+  return `누르기만 함 → 편집 아님(중앙값 ${r.tapped.v.toFixed(1)}° 유지) · 끌어 옮김 → 골반 표시 · 초기화 뒤 회원 정보 비움`;
+});
+
