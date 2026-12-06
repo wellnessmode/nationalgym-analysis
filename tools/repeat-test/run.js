@@ -20,9 +20,10 @@
 // 판정 안정성 읽는 법:
 //   · '다시 찍으면 판정이 달라질 확률' = 1 − Σp² (무작위로 고른 두 세션의 판정이 다를 확률). '가장 흔한 판정이 아닌 비율'보다 크다.
 //   · 0번 관찰됐다고 0%가 아니다. n세션에서 다른 판정이 0번이면
-//       '한 세션이 다른 판정을 낼 확률 p'의 95% 상한은 1 − 0.05^(1/n)   (20세션 14%, 60세션 4.9%, 120세션 2.5%)
-//       '두 세션의 판정이 서로 다를 확률 2p(1−p)'의 상한은 그 두 배쯤     (20세션 24%, 60세션 9.3%, 120세션 4.8%)
-//     이다. 통과 기준 '다시 찍어 판정이 바뀌는 비율 5% 이하'는 뒤쪽 숫자로 본다 → 0번이어도 120세션쯤은 있어야 입증된다.
+//       '한 세션이 다른 판정을 낼 확률 p'의 95% 상한은 1 − 0.05^(1/n)        (20세션 14%, 60세션 4.9%, 120세션 2.5%)
+//       '두 세션의 판정이 서로 다를 확률'의 상한은 1 − (1 − p)² (그 두 배쯤)   (20세션 26%, 60세션 9.5%, 120세션 4.9%)
+//     이다(판정 단계가 몇 개든 성립하는 상한). 통과 기준 '다시 찍어 판정이 바뀌는 비율 5% 이하'는 뒤쪽 숫자로 본다
+//     → 0번이어도 120세션쯤은 있어야 입증된다. 씨앗(SEED)이 다른 실행의 횟수는 그대로 더해서 본다.
 //   · '값 그대로 판정'은 평균 측정값을 오차 감안 없이 판정한 단계다. 지금 방식이 이와 다르게 나오면(예: 3.1° → 수평 범위)
 //     그것은 '기준을 확실히 넘을 때만 표시'하기로 한 설계의 결과이지 재현성이 좋아진 것만은 아니다 — 함께 본다.
 //
@@ -32,7 +33,12 @@
 'use strict';
 const path = require('path');
 const { launch } = require(path.join(__dirname, '../e2e/harness.js'));
-const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = process.env.TIER || 'full', SEED = +(process.env.SEED || 20261205);
+const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = process.env.TIER || 'full';
+// 씨앗은 0 이상 2^32 미만의 정수를 '숫자만으로' 적은 것만 받는다(예: 7). 글자·소수·빈칸·16진수·지수 표기·너무 큰 수는 거부한다 —
+// 그런 값은 다른 씨앗과 같은 난수열로 접혀서, 서로 다른 실행인 줄 알고 횟수를 합치면 같은 세션을 두 번 세게 된다. 안 주면 기본 씨앗.
+const _seedRaw = process.env.SEED, SEED = _seedRaw === undefined || _seedRaw === '' ? 20261205 : (/^(0|[1-9]\d*)$/.test(_seedRaw) ? +_seedRaw : NaN);
+if (!Number.isInteger(SEED) || SEED < 0 || SEED >= 2 ** 32) { console.error(`SEED 는 0 이상 4294967296 미만의 정수를 숫자만으로 적어야 합니다(받은 값: ${JSON.stringify(_seedRaw)})`); process.exit(2); }
+if (!Number.isInteger(N) || N < 2 || !Number.isInteger(SESS) || SESS < 1) { console.error('N 은 2 이상, SESS 는 1 이상의 정수여야 합니다'); process.exit(2); }
 
 (async () => {
   const h = await launch({ tier: TIER });
@@ -69,20 +75,22 @@ const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = proce
         const o = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { const vs = reps.map(r => r[k]), d = NGM.DEF[k];
           const u = Math.max(d.sem * 0.6, 1.25 * (NGM.util.sd(vs) || 0) / Math.sqrt(vs.length)), med = NGM.util.med(vs);
           let lv = NGM.judge(k, med, { u }).level; if (lv === 'bad' && !(vs.every(v => v > 0) || vs.every(v => v < 0))) lv = 'warn';
-          o[k] = { now: lv, old: NGM.judge(k, reps[0][k + 'Raw']).level, med }; }); return o; };
+          o[k] = { now: lv, old: NGM.judge(k, reps[0][k + 'Raw']).level, med, first: reps[0][k] }; }); return o; };
       const flips = arr => { const cnt = {}; arr.forEach(v => cnt[v] = (cnt[v] || 0) + 1); const n = arr.length, top = Math.max(...Object.values(cnt));
         const pair = 1 - Object.values(cnt).reduce((s, c) => s + (c / n) * (c / n), 0); // 두 세션의 판정이 다를 확률
         const u0 = 1 - Math.pow(0.05, 1 / n); // 0번 관찰일 때 '한 세션이 다른 판정일 확률'의 95% 상한
-        return { rate: 1 - top / n, pair, n, cnt, upper0: u0, upperPair0: 2 * u0 * (1 - u0) }; };
+        return { rate: 1 - top / n, pair, n, cnt, upper0: u0, upperPair0: 1 - (1 - u0) * (1 - u0) }; }; // 둘째 상한: 소수 판정이 여러 단계로 나뉘어도 성립
       res.verdict = {};
       for (const lean of [0, 4]) { const S = []; for (let i = 0; i < SESS; i++) S.push(await judgeSession(lean));
-        res.verdict[lean] = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { const mv = NGM.util.mean(S.map(s => s[k].med)); res.verdict[lean][k] = { mean: mv, plain: NGM.judge(k, mv).level, now: flips(S.map(s => s[k].now)), old: flips(S.map(s => s[k].old)) }; }); }
+        res.verdict[lean] = {}; ['shoulderTilt', 'spineAngle'].forEach(k => { const mv = NGM.util.mean(S.map(s => s[k].med)); const meds = S.map(s => s[k].med), firsts = S.map(s => s[k].first), rg = v => Math.max(...v) - Math.min(...v);
+          res.verdict[lean][k] = { mean: mv, plain: NGM.judge(k, mv).level, now: flips(S.map(s => s[k].now)), old: flips(S.map(s => s[k].old)),
+            med: { sd: NGM.util.sd(meds), range: rg(meds) }, first: { sd: NGM.util.sd(firsts), range: rg(firsts) } }; }); }
       return res;
     }, { N, SESS, SEED });
-    if (process.env.OUT) require('fs').writeFileSync(process.env.OUT, JSON.stringify(Object.assign({ seed: SEED }, out)));
+    if (process.env.OUT) require('fs').writeFileSync(process.env.OUT, JSON.stringify(Object.assign({ seed: SEED >>> 0 }, out)));
 
     const f = (x, n) => (x == null ? '—' : x.toFixed(n == null ? 2 : n)), KO = { shoulderTilt: '어깨 기울기', spineAngle: '몸통 기울기', hipTilt: '골반 기울기(모델 추정점 — 앱에서는 판정 안 함)' };
-    console.log(`\n재촬영 재현성 — 앱 실제 경로 (모델 ${out.eng.t}@${out.eng.m}/${out.eng.d}, N=${out.N}, 난수 씨앗 ${SEED})`);
+    console.log(`\n재촬영 재현성 — 앱 실제 경로 (모델 ${out.eng.t}@${out.eng.m}/${out.eng.d}, N=${out.N}, 난수 씨앗 ${SEED >>> 0})`);
     console.log('표준편차 / 범위(최대−최소), 단위 °\n');
     console.log('| 지표 | C 재촬영 | D 재촬영+폰 ±2° (보정) | D 보정 안 했을 때 |');
     console.log('|---|---|---|---|');
@@ -94,6 +102,11 @@ const N = +(process.env.N || 30), SESS = +(process.env.SESS || 60), TIER = proce
     console.log('|---|---|---|---|---|');
     for (const lean of Object.keys(out.verdict)) for (const k of Object.keys(out.verdict[lean])) { const v = out.verdict[lean][k];
       console.log(`| 사진 그대로${+lean ? ` + ${lean}°` : ''} | ${KO[k]} | ${f(v.mean, 1)}° (${LV[v.plain] || v.plain}) | ${pr(v.now)} — ${cnt(v.now.cnt)} | ${pr(v.old)} — ${cnt(v.old.cnt)} |`); }
+    console.log(`\n다시 잴 때마다 값이 얼마나 다른가 — ${out.SESS}세션 (조건 D, 폰 기울기 보정 후). 표준편차 / 범위, 단위 °\n`);
+    console.log('| 사람의 실제 기울기 | 지표 | 1번 찍은 값 | 앱이 쓰는 값(3번 찍은 가운데 값) |');
+    console.log('|---|---|---|---|');
+    for (const lean of Object.keys(out.verdict)) for (const k of Object.keys(out.verdict[lean])) { const v = out.verdict[lean][k];
+      console.log(`| 사진 그대로${+lean ? ` + ${lean}°` : ''} | ${KO[k]} | ${f(v.first.sd)} / ${f(v.first.range, 1)} | ${f(v.med.sd)} / ${f(v.med.range, 1)} |`); }
     console.log('\n※ 사진 한 장을 다시 배치한 합성 실험(가장 좋은 경우). 현장 재현성은 실제 회원 반복 측정으로 따로 재야 한다.');
     if (h.errors.length) console.log('페이지 오류:', h.errors);
   } finally { await h.close(); }

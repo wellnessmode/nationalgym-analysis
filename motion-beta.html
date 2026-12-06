@@ -2692,7 +2692,7 @@ let currentPhase = 'before';
 // ═══════════════════════════════════════════
 // BUILD INFO (업데이트 시 자동 갱신)
 // ═══════════════════════════════════════════
-const APP_VERSION='v3.0.3-beta';
+const APP_VERSION='v3.0.4-beta';
 const BUILD_TIME='2026-12-06'; // 실제 배포일과 어긋나지 않도록: 표시용 날짜는 lastModifiedDateStr()(서버 최종 수정일)로 자동 산출, 이 상수는 폴백
 
 // ═══════════════════════════════════════════
@@ -2744,6 +2744,14 @@ function showUpdateBanner(newVer){
 // ═══════════════════════════════════════════
 // 새 버전 배포 시 맨 위에 항목 추가
 const CHANGELOG = [
+  {ver:'v3.0.4-beta', date:'2026-12-06', items:[
+    '🧹 초기화하면 화면에 남아 있던 이전 회원의 흔적도 바로 지웁니다 — 검사 카드의 측정값 상자·AI 소견·Before 미리보기·체크리스트 선택과 메모(예전에는 다음 사진이 들어올 때까지 보였습니다)',
+    '⏱ 늦게 끝난 작업의 결과를 쓰지 않습니다 — 재분석·AI 관절 확인·동작 분석·이전 검사 복원이 끝나기 전에 초기화하거나 그 칸의 사진을 바꾸면, 예전 사진에 대한 결과가 빈 칸이나 새 사진에 붙지 않습니다. 재분석하거나 점을 직접 옮기면 그 전 좌표에 대한 AI 관절 확인 표시도 지웁니다',
+    '🆕 "새로 시작"을 누른 뒤 새로 고쳐지기 전에 자동 저장이 이전 회원 정보를 다시 저장하지 않게 했습니다',
+    '📈 점수 추이 그래프 — 세션이 많아도(35회 이상) 그날 전후 선이 옆 날짜의 점과 겹치지 않게 간격에 맞춰 그립니다',
+    '🔁 반복 촬영 도중 카메라 전환에 실패해도 "반복 촬영은 처음부터 다시"라고 알려 줍니다',
+    '🧪 재현성 실험을 난수열을 바꿔 한 번 더(합계 120세션) — 수평에 가까운 사람이 "기울었다"로 나온 경우 120번 중 0번. 다만 어깨 기울기 범위는 실행에 따라 1.4°·1.6°로 목표(1.5°)의 경계였습니다("측정 방법·근거" 페이지의 "검증 상태와 한계"에 그대로 적었습니다)',
+  ]},
   {ver:'v3.0.3-beta', date:'2026-12-06', items:[
     '✋ 점 편집 — 한 점을 끄는 중에 다른 손가락이 화면에 닿으면 옮긴 점이 저장되지 않던 문제를 고쳤습니다. 끄는 손가락만 따르고, 닿기만 한 점은 건드리지 않습니다. 재분석·재촬영 도중 끌던 점은 저장하지 않고, 사진이 바뀌면 편집이 끝납니다',
     '📊 전후 점수 비교를 지표 단위로 — 골반 높이처럼 "점을 직접 지정한 사진"에서만 나오는 지표가 한쪽에만 있으면 비교에 섞지 않습니다',
@@ -3901,22 +3909,23 @@ function drawTrendChart(sessions){
   c.setLineDash([]);
   // ② 그날의 전후 — 세션마다 따로 세운 짧은 선: 같은 항목끼리 비교한 Before(빈 원) → After(채운 원). 목록의 "앞 → 뒤" 숫자와 같다(sessScores).
   //    세션끼리는 잇지 않는다: 세션마다 After 를 찍은 항목이 달라, 이어 그리면 서로 다른 것을 비교하게 된다.
-  const DX=7;
+  //    세션이 많아 간격이 좁아지면 옆으로 띄우는 폭과 점 크기를 간격에 맞춰 줄인다(35회쯤부터 옆 세션의 점과 겹쳐 날짜를 잘못 읽게 된다).
+  const _gap=n>1?xStep:chartW, DX=Math.min(7,_gap*0.3), rA=Math.max(2,Math.min(5,_gap*0.2)), rP=Math.max(1.2,Math.min(3,_gap*0.12)), rB=Math.max(1.6,Math.min(4,_gap*0.16));
   sessions.forEach((s,i)=>{
     const p=sessScores(s); if(p.a===null||p.b===null) return;
     const x=xAt(i)+DX;
-    c.strokeStyle='#1d6fd6'; c.lineWidth=2.5;
+    c.strokeStyle='#1d6fd6'; c.lineWidth=Math.min(2.5,rA);
     c.beginPath(); c.moveTo(x,getY(p.b)); c.lineTo(x,getY(p.a)); c.stroke();
-    c.fillStyle='#fff'; c.lineWidth=1.5;
-    c.beginPath(); c.arc(x,getY(p.b),3,0,Math.PI*2); c.fill(); c.stroke();
+    c.fillStyle='#fff'; c.lineWidth=Math.min(1.5,rP);
+    c.beginPath(); c.arc(x,getY(p.b),rP,0,Math.PI*2); c.fill(); c.stroke();
     c.fillStyle='#1d6fd6';
-    c.beginPath(); c.arc(x,getY(p.a),5,0,Math.PI*2); c.fill();
+    c.beginPath(); c.arc(x,getY(p.a),rA,0,Math.PI*2); c.fill();
   });
   // ③ Before 점
   sessions.forEach((s,i)=>{
     if(!has(s.scoreB)) return;
     c.fillStyle='#ea580c';
-    c.beginPath(); c.arc(xAt(i),getY(s.scoreB),4,0,Math.PI*2); c.fill();
+    c.beginPath(); c.arc(xAt(i),getY(s.scoreB),rB,0,Math.PI*2); c.fill();
   });
   // 범례
   c.textAlign='left';
@@ -4066,7 +4075,7 @@ function flipCamera(){
   _lastGate={ok:false,issue:'',code:'init',pct:0,fails:[]};
   _startCamStream()
     .then(()=>toast((_camFacing==='user'?'전면 카메라 — 미러 표시 (저장은 원본)':'후면 카메라')+(_hadReps?' · 반복 촬영은 처음부터 다시 합니다':'')))
-    .catch(e=>toast('카메라 전환 실패: '+e.message));
+    .catch(e=>toast('카메라 전환 실패: '+e.message+(_hadReps?' · 반복 촬영은 처음부터 다시 합니다':'')));
 }
 // v1.12: 영상 캡처 모드 — 1.5초 동안 여러 프레임 캡처해서 MediaPipe로
 // 각 프레임 분석 후 가장 많은 landmark가 감지된 프레임을 최종 사진으로 사용.
@@ -5079,7 +5088,12 @@ document.getElementById('fi').addEventListener('change',function(e){
 // LOAD IMAGE
 // ═══════════════════════════════════════════
 let _loadSeq=0; // 사진 올리기 작업 번호(전체에서 하나씩 증가)
+let _sessEpoch=0; // 기기를 비울 때마다(초기화·불러오기) 하나씩 증가 — 그 전에 시작한 '이전 검사 복원'은 멈춘다
 async function loadImg(tid,slot,src,skipSave,injectPose,opts){
+  // 이 사진에 붙을 '동작 분석 결과'와 'AI 관절 확인 예약'은 이번 작업이 가져간다. 전역에 남겨 두면, 이 작업이 낡아서 그만둘 때
+  // 같은 칸에 다음에 들어오는 사진(다음 회원의 갤러리 사진일 수도 있다)이 대신 집어 간다.
+  const _pm=(_pendingMotion&&_pendingMotion.tid===tid&&_pendingMotion.slot===slot)?_pendingMotion:null; if(_pm)_pendingMotion=null;
+  const _pv=(_pendingVerify&&_pendingVerify.tid===tid&&_pendingVerify.slot===slot)?_pendingVerify:null; if(_pv)_pendingVerify=null;
   if(!SHOTS[tid])SHOTS[tid]={B:{img:null,canvas:null,ctx:null,pose:null,markers:[],lines:[],guides:[]},A:{img:null,canvas:null,ctx:null,pose:null,markers:[],lines:[],guides:[]}};
   ['B','A'].forEach(s=>{
     if(!SHOTS[tid][s]||!SHOTS[tid][s].markers){
@@ -5118,8 +5132,12 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
     if(!poseOk){toast('MediaPipe 로딩 중...'); return;}
     const _s=SHOTS[_tid]?.[_slot];
     if(!_s?.img){toast('사진을 먼저 업로드하세요'); return;}
+    const _tk=_s._ld;
     raBtn.disabled=true; raBtn.textContent='분석 중...';
     const poseR=await runPoseRobust(_s.img,_tid); // v1.21: 회전 탐색 — SLR·전굴 재분석 정확도 (#3,#4)
+    // 인식을 기다리는 사이에 이 칸이 비워졌거나(초기화·불러오기) 새 사진이 들어왔으면 그만둔다.
+    // (예전: 비운 칸이 '완료'로 표시되거나, 새 사진 위에 예전 사진의 좌표가 덮였다)
+    if(SHOTS[_tid]?.[_slot]!==_s||_s._ld!==_tk||!_s.img)return;
     raBtn.disabled=false;
     raBtn.innerHTML='<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 2v6h-6"/><path d="M3 12a9 9 0 0 1 15-6.7L21 8"/><path d="M3 22v-6h6"/><path d="M21 12a9 9 0 0 1-15 6.7L3 16"/></svg> 스켈레톤 재분석';
     if(poseR?.landmarks){
@@ -5127,6 +5145,8 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
       // v1.15.1: 재분석 = 사용자 편집 폐기 / v1.21: 새 결과를 자동 pose로 저장 (#2)
       _s.poseEdited=false; _s.editedIdx=[];
       if(dragLm&&dragLm.cv===_s.canvas)dragLm=null; // 인식을 기다리는 사이에 시작한 끌기는 버린다(옛 좌표를 끌던 것)
+      // 예전 좌표에 대한 AI 관절 확인 표시는 지운다(새 좌표에는 해당하지 않는다)
+      _s.aiVerify=null; try{ document.getElementById(`zone_${_tid}_${_slot}`)?.querySelector('.ai-verify-badge')?.remove(); }catch(e){}
       { const _m=_s.meta||(_s.meta={v:3,src:'upload',roll:null}); _m.eng=engInfo(); _m.tracked=undefined; if(_m.reduced)_m.reanalyzed='reduced'; }
       savePose(_tid,_slot,false);
       // 편집 모드가 켜져 있었다면 종료
@@ -5265,8 +5285,8 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
       rebuildCompare();
     }
     // v2.0: 동작 분석 결과 소비/복원/정리
-    if(_pendingMotion&&_pendingMotion.tid===tid&&_pendingMotion.slot===slot){
-      const pm=_pendingMotion; _pendingMotion=null;
+    if(_pm){
+      const pm=_pm;
       SHOTS[tid][slot].motion=pm.motion;
       _storeMotion(tid,slot,pm.motion,pm.videoBlob,pm.worstImg).then(()=>renderMotionPanel(tid,slot));
     } else if(isDynamicTest(tid)){
@@ -5285,9 +5305,8 @@ async function loadImg(tid,slot,src,skipSave,injectPose,opts){
     if(isDynamicTest(tid)){ try{renderLocalAnalysis(tid)}catch(e){} try{updateGradeBadge(tid,slot)}catch(e){} }
     // v1.29: AI 관절 검증은 SHOTS가 채워진 이 시점에 실행 (captureLive 직후 호출 시
     // img.onload 전이라 canvas/pose가 비어 검증이 조용히 생략되거나 이전 사진을 검증하던 레이스 수정)
-    if(_pendingVerify&&_pendingVerify.tid===tid&&_pendingVerify.slot===slot){
-      const pv=_pendingVerify; _pendingVerify=null;
-      if(SHOTS[tid][slot].pose&&SHOTS[tid][slot].canvas){ try{aiVerifyPose(pv.tid,pv.slot)}catch(e){} }
+    if(_pv){
+      if(SHOTS[tid][slot].pose&&SHOTS[tid][slot].canvas){ try{aiVerifyPose(_pv.tid,_pv.slot)}catch(e){} }
     }
   };
   img.src=src;
@@ -6734,10 +6753,13 @@ function _verifyBadge(tid,slot,state,txt){
   if(state==='pass'){ setTimeout(()=>{ if(b.parentNode)b.style.opacity='0.55'; },4000); }
 }
 async function aiVerifyPose(tid,slot){
+  // 응답을 기다리는 사이에 이 칸이 비워졌거나(초기화·불러오기) 다른 사진으로 바뀌었는가 — 그렇다면 예전 사진에 대한 결과를 표시하지 않는다
+  let _gone=()=>false;
   try{
     if(!AI_VERIFY_ON)return;
     const s=SHOTS[tid]?.[slot];
     if(!s?.canvas||!s?.pose)return;
+    { const _tk=s._ld, _p=s.pose, _e=s._pe; _gone=()=>SHOTS[tid]?.[slot]!==s||s._ld!==_tk||s.pose!==_p||s._pe!==_e; } // 칸·사진이 바뀌었거나, 좌표가 바뀜(재분석·점 편집)
     const _pw=localStorage.getItem('ng_app_pw'); if(!_pw)return; // 자동 실행에서는 비번 프롬프트를 띄우지 않음
     if(!checkAndIncrement('AI 관절 검증: '+tid))return;
     _verifyBadge(tid,slot,'busy','AI 관절 검증 중…');
@@ -6773,11 +6795,14 @@ overall 기준: 전부 정확=pass, 1~2개 경미한 오차=warn, 핵심 관절 
       {type:'text',text:prompt}]}]});
     let res=await fetchWithRetry(NG_API_BASE+'/v1/messages',{method:'POST',mode:'cors',
       headers:{'Content-Type':'application/json','x-app-password':_pw},body:body(AI_MODEL_SONNET)});
+    if(_gone())return;
     if(res.status===400||res.status===403||res.status===404){
       res=await fetchWithRetry(NG_API_BASE+'/v1/messages',{method:'POST',mode:'cors',
         headers:{'Content-Type':'application/json','x-app-password':_pw},body:body(AI_MODEL_HAIKU)});
+      if(_gone())return;
     }
     const data=await res.json();
+    if(_gone())return;
     const text=(data.content?.[0]?.text||'').trim();
     let vr; try{ vr=JSON.parse(text.replace(/```json|```/g,'').trim()); }
     catch(pe){ const m=text.match(/\{[\s\S]*\}/); if(m)vr=JSON.parse(m[0]); }
@@ -6790,7 +6815,7 @@ overall 기준: 전부 정확=pass, 1~2개 경미한 오차=warn, 핵심 관절 
       _verifyBadge(tid,slot,'fail','✕ AI 확인: '+(vr.note||'관절 위치 이상')+' — 재촬영 권장');
       toast('⚠ AI 검증: '+(TESTS.find(t=>t.id===tid)?.title||tid)+' 관절 위치 이상 — 재촬영 또는 점 편집을 권장합니다');
     }
-  }catch(e){ try{_verifyBadge(tid,slot,'warn','AI 검증 불가 (네트워크)');}catch(e2){} }
+  }catch(e){ try{ if(!_gone())_verifyBadge(tid,slot,'warn','AI 검증 불가 (네트워크)'); }catch(e2){} }
 }
 async function aiSyncImages(tid){
   const bS=SHOTS[tid]?.B, aS=SHOTS[tid]?.A;
@@ -7211,6 +7236,8 @@ function attachPoseDrag(canvas,tid,slot){
     const d=dragLm; dragLm=null;
     // 끄는 사이에 좌표가 통째로 바뀌었으면(재분석이 끝남) 저장하지 않는다 — 방금 인식한 좌표가 '직접 고친 것'으로 기록되면 안 된다
     if(!d||!d.moved||SHOTS[tid]?.[slot]?.canvas!==canvas||SHOTS[tid][slot].pose!==d.pose)return;
+    // 점을 직접 옮겼다: 옮기기 전 좌표에 대한 AI 관절 확인 표시는 지우고, 응답을 기다리는 확인이 있으면 그 결과도 쓰지 않게 한다
+    { const _sx=SHOTS[tid][slot]; _sx._pe=(_sx._pe||0)+1; _sx.aiVerify=null; try{ document.getElementById(`zone_${tid}_${slot}`)?.querySelector('.ai-verify-badge')?.remove(); }catch(e){} }
     savePose(tid,slot);
     if(document.getElementById('oc_'+tid)){
       try{redrawOL(tid)}catch(e){}
@@ -7304,6 +7331,7 @@ async function _abortImport(msg){
   location.reload();
 }
 async function _wipeLocalSession(){
+  _sessEpoch++; _pendingMotion=null; _pendingVerify=null; // 진행 중이던 '이전 검사 복원'과, 아직 붙지 않은 동작 분석·AI 확인 예약을 끊는다
   for(const t of TESTS){ for(const slot of ['B','A']){
     try{ await idbDel(`${LS}_img_${t.id}_${slot}`); }catch(e){}
     ['img','mk','pose','motion'].forEach(k=>{ try{ localStorage.removeItem(`${LS}_${k}_${t.id}_${slot}`); }catch(e){} });
@@ -8534,9 +8562,11 @@ function compress(canvas,maxW){
 // 촬영 때와 다른 값(어깨 기울기 0.5° 안팎)이 나왔다.
 function saveImg(tid,slot,src){
   if(typeof src!=='string'||!src)return;
+  const s0=SHOTS[tid]?.[slot], tk0=s0?s0._ld:undefined, cur=()=>SHOTS[tid]?.[slot]===s0&&(!s0||s0._ld===tk0); // 그새 칸이 비워지거나 다른 사진으로 바뀌지 않았는가
   Promise.resolve().then(()=>idbSet(`${LS}_img_${tid}_${slot}`,src)).catch(()=>{
+    if(!cur())return;
     // IndexedDB를 못 쓰는 환경(사생활 보호 모드 등): 용량 때문에 축소본만 남긴다 → 이 사진으로 다시 분석한 값은 '축소본 기준'으로 표시된다
-    try{ const img=new Image(); img.onload=()=>{ try{ const tc=document.createElement('canvas'); tc.width=Math.min(img.width,720); tc.height=Math.round(tc.width*img.height/img.width);
+    try{ const img=new Image(); img.onload=()=>{ try{ if(!cur())return; const tc=document.createElement('canvas'); tc.width=Math.min(img.width,720); tc.height=Math.round(tc.width*img.height/img.width);
         tc.getContext('2d').drawImage(img,0,0,tc.width,tc.height); localStorage.setItem(`${LS}_img_${tid}_${slot}`,tc.toDataURL('image/jpeg',.5));
         const s=SHOTS[tid]?.[slot]; if(s&&s.meta){ s.meta.reduced=true; delete s.meta.img; if(s.pose)savePose(tid,slot,!!s.poseEdited); } }catch(e2){} }; img.src=src; }catch(e){}
   });
@@ -8682,9 +8712,14 @@ function showRestorePrompt(info){
   m.querySelector('#restoreYes').onclick=async()=>{
     m.remove();
     toast('이전 세션 복원 중...');
+    // 복원하는 사이에 초기화·불러오기가 기기를 비웠으면 여기서 그만둔다. 사진 복원(restoreAll)만 멈추고 아래를 계속하면,
+    // 방금 비운 AI 소견·트레이너 메모가 저장본에서 다시 합쳐져 다음 회원의 기록으로 저장된다.
+    const _ep=_sessEpoch;
     await restoreAll();
+    if(_ep!==_sessEpoch)return;
     try{
       const snap=await idbGet(LS+'_snapshot');
+      if(_ep!==_sessEpoch)return;
       if(snap){
         // AI_HISTORY 구조 보존: narrative/clinical/report 각각 머지
         if(snap.aiHistory){
@@ -8701,6 +8736,7 @@ function showRestorePrompt(info){
       }
       // v1.13: 복원 후 narrative / clinical / report 박스를 화면 리렌더
       setTimeout(()=>{
+        if(_ep!==_sessEpoch)return;
         // narrative 박스 리렌더 (Before 슬롯에 존재)
         Object.keys(AI_HISTORY.narrative||{}).forEach(tid=>{
           if(AI_HISTORY.narrative[tid]?.results?.length && typeof renderNarrativeBox==='function'){
@@ -8716,20 +8752,13 @@ function showRestorePrompt(info){
   m.querySelector('#restoreNew').onclick=async()=>{
     if(!confirm('새 세션을 시작하면 이전 사진·체크리스트·분석 결과가 모두 삭제됩니다. 계속하시겠습니까?')) return;
     m.remove();
-    try{
-      // localStorage meta + 모든 이미지/마커 제거
-      localStorage.removeItem(LS+'_meta');
-      for(const t of TESTS){
-        for(const slot of ['B','A']){
-          try{await idbDel(`${LS}_img_${t.id}_${slot}`)}catch(e){}
-          try{localStorage.removeItem(`${LS}_img_${t.id}_${slot}`)}catch(e){}
-          try{localStorage.removeItem(`${LS}_mk_${t.id}_${slot}`)}catch(e){}
-          try{localStorage.removeItem(`${LS}_pose_${t.id}_${slot}`)}catch(e){}
-        }
-      }
-      try{await idbDel(LS+'_snapshot')}catch(e){}
-      try{await clearAllMotionData()}catch(e){} // v2.0: 이전 고객 영상·동작 지표 완전 삭제
-    }catch(e){}
+    // 곧 새로 고친다. 그때까지 자동 저장이 화면에 남아 있는 이전 회원 정보(시작할 때 복원된 이름·체크리스트)를 다시 저장하지 않게 막고,
+    // 초기화·불러오기와 같은 방식으로 비운다(진행 중이던 복원·인식도 함께 끊긴다).
+    window.__ngNoAutoSave=true;
+    try{ localStorage.removeItem(LS+'_meta'); }catch(e){}
+    try{ await _wipeLocalSession(); }catch(e){}
+    try{ await idbDel(LS+'_snapshot'); }catch(e){}
+    try{ localStorage.removeItem(LS+'_meta'); }catch(e){}
     toast('이전 세션 삭제됨 — 새로고침');
     setTimeout(()=>location.reload(),500);
   };
@@ -9105,9 +9134,11 @@ async function restoreAll(){
         },600);
       }
     }
+    const _ep=_sessEpoch;
     for(const t of TESTS){
       for(const slot of ['B','A']){
         const src=await idbGet(`${LS}_img_${t.id}_${slot}`).catch(()=>null) || localStorage.getItem(`${LS}_img_${t.id}_${slot}`); // IndexedDB 를 못 쓰면 축소 사본이라도
+        if(_ep!==_sessEpoch)return; // 복원하는 사이에 초기화·불러오기가 기기를 비웠다 — 아직 안 지워진 사진을 다시 올리지 않는다
         if(src){
           loadImg(t.id,slot,src,true).then?.(()=>{
             // restore markers
@@ -9734,6 +9765,13 @@ async function clearAll(){
   try{ AI_HISTORY.narrative={}; AI_HISTORY.clinical={}; AI_HISTORY.report={results:[],active:0}; TRAINER_ONLY.clinical={}; TRAINER_ONLY.finalReport=''; TRAINER_ONLY.finalExercises=''; }catch(e){}
   TESTS.forEach(t=>{ if(SHOTS[t.id])SHOTS[t.id]={B:{img:null,canvas:null,ctx:null,pose:null,markers:[],lines:[],guides:[]},A:{img:null,canvas:null,ctx:null,pose:null,markers:[],lines:[],guides:[]}}; });
   dragLm=null; editPose=null;
+  _sessEpoch++; _pendingMotion=null; _pendingVerify=null; // 진행 중이던 '이전 검사 복원'과, 아직 붙지 않은 동작 분석·AI 확인 예약을 끊는다
+  // 사진 칸 밖에 그려져 있는 회원 흔적도 지운다: 검사 카드의 즉시 분석 상자·AI 소견 상자·Before 미리보기, 체크리스트 선택과 메모.
+  // (예전: 저장된 값은 지워졌는데 화면에는 다음 사진이 들어올 때까지 이전 회원의 측정값·사진·체크가 그대로 보였다)
+  TESTS.forEach(t=>{ try{ document.getElementById('la_'+t.id)?.remove(); document.getElementById('narr_'+t.id)?.remove();
+    const r=document.getElementById('ref_'+t.id); if(r)r.style.display='none'; const ri=document.getElementById('refimg_'+t.id); if(ri)ri.removeAttribute('src'); }catch(e){} });
+  try{ document.querySelectorAll('.ci-pill').forEach(el=>{ el.className='ci-pill'; delete el.dataset.confirmed; delete el.dataset.aiSug; el.removeAttribute('title'); });
+    document.querySelectorAll('.ci-note').forEach(el=>{ el.value=''; }); }catch(e){}
   // ② 화면의 사진 칸과 저장소
   for(const t of TESTS){
     for(const slot of ['B','A']){
@@ -9758,6 +9796,8 @@ async function clearAll(){
   updateCompareCta();
   try{refreshProgress()}catch(e){}
   if(currentPhase==='result'){try{renderResult()}catch(e){}}
+  if(currentPhase==='compare'){try{rebuildCompare()}catch(e){}}   // 비교 화면을 보고 있었다면 이전 회원의 겹쳐 보기·분석 카드도 비운다
+  if(currentPhase==='report'){try{updateReport()}catch(e){}}
   toast('초기화 완료');
 }
 
