@@ -128,3 +128,50 @@ exports['클라우드 저장 → 불러오기: 축소 사본이어도 좌표·�
   assert.equal(after.re.g.g, 'B'); assert.match(after.re.g.why, /축소 저장본/); assert.ok(Math.abs(after.re.v - before.ant.m.shoulderTilt) < 1e-9, '반복 촬영 중앙값은 재분석해도 그대로');
   return `불러온 뒤 지표 일치 · 재분석하면 등급 ${after.re.g.label} — ${after.re.g.why}`;
 });
+
+exports['새로 시작: 이전 검사 안내에서 "새로 시작"을 누르면 사진·좌표·회원 정보가 모두 지워지고, 그 순간 예약돼 있던 자동 저장이 되살리지 않는다'] = () => withApp(async page => {
+  page.on('dialog', d => d.accept().catch(() => {}));
+  await page.evaluate(HELPERS);
+  await page.evaluate(async () => { await __seed(); autoSave(); await new Promise(res => setTimeout(res, 700)); }); // 회원 정보·체크리스트·AI 기록까지 저장
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#restoreModal #restoreNew', { timeout: 40000 });
+  await restored(page); // 시작할 때 이전 검사가 화면에 복원돼 있다(이름·사진)
+  const shown = await page.evaluate(() => ({ name: document.getElementById('cName').value, photos: TESTS.filter(t => SHOTS[t.id] && SHOTS[t.id].B && SHOTS[t.id].B.img).length }));
+  await page.evaluate(() => { window.__mark = 1; autoSave(); });   // 누르는 순간 자동 저장이 예약돼 있는 상황(0.3초 뒤 실행)
+  await page.click('#restoreNew');
+  await page.waitForFunction(() => window.__mark === undefined && typeof idbGet === 'function' && typeof SHOTS === 'object' && document.readyState === 'complete', null, { timeout: 40000, polling: 200 });
+  await page.waitForTimeout(900);
+  const st = await page.evaluate(async () => ({ name: document.getElementById('cName').value, meta: localStorage.getItem(LS + '_meta'), snap: (await idbGet(LS + '_snapshot')) || null,
+    imgs: (await Promise.all(TESTS.flatMap(t => ['B', 'A'].map(sl => idbGet(`${LS}_img_${t.id}_${sl}`))))).filter(Boolean).length,
+    keys: ['img', 'mk', 'pose', 'motion'].flatMap(k => TESTS.flatMap(t => ['B', 'A'].map(sl => localStorage.getItem(`${LS}_${k}_${t.id}_${sl}`)))).filter(Boolean).length,
+    shots: TESTS.filter(t => SHOTS[t.id] && (SHOTS[t.id].B && SHOTS[t.id].B.img || SHOTS[t.id].A && SHOTS[t.id].A.img)).length, modal: !!document.getElementById('restoreModal'), chk: Object.keys(CHK).length }));
+  assert.deepEqual(shown, { name: '홍길동', photos: 2 }, '시작할 때 이전 검사가 복원돼 있어야 의미 있는 검사');
+  assert.deepEqual(st, { name: '', meta: null, snap: null, imgs: 0, keys: 0, shots: 0, modal: false, chk: 0 }, '"새로 시작" 뒤에 이전 회원 흔적이 남음: ' + JSON.stringify(st).slice(0, 300));
+  return '새로 시작 → 새로고침 뒤 빈 세션(예약돼 있던 자동 저장도 되살리지 못함)';
+});
+
+exports['이전 세션 복원 도중 초기화: "이전 세션 복원"이 진행되는 사이에 초기화하면 이전 회원의 사진·AI 소견·메모가 되돌아오지 않는다'] = () => withApp(async page => {
+  page.on('dialog', d => d.accept().catch(() => {}));
+  await page.evaluate(HELPERS);
+  await page.evaluate(async () => { await __seed(); autoSave(); await new Promise(res => setTimeout(res, 700)); }); // AI 소견·트레이너 메모가 든 자동 백업까지 저장
+  await page.reload({ waitUntil: 'domcontentloaded' });
+  await page.waitForSelector('#restoreModal #restoreYes', { timeout: 40000 });
+  await restored(page);
+  // 저장소 읽기가 느린 기기를 모사한다(읽기마다 40ms). 자동 백업은 '지워지기 전에 읽힌 것'처럼 돌려준다 —
+  // 실제로도 복원이 멈춘 직후의 읽기는 초기화가 맨 마지막에 하는 자동 백업 삭제보다 먼저 처리된다.
+  const pre = await page.evaluate(async () => { const snap0 = await idbGet(LS + '_snapshot'), real = idbGet; window.__reads = 0;
+    idbGet = async k => { window.__reads++; await new Promise(res => setTimeout(res, 40)); return String(k).endsWith('_snapshot') ? snap0 : real(k); };
+    window.__toasts = []; const t0 = toast; toast = m => { window.__toasts.push(String(m)); return t0(m); };
+    return { ai: !!(snap0 && snap0.aiHistory && snap0.aiHistory.narrative && snap0.aiHistory.narrative.ant), memo: snap0 && snap0.trainerOnly && snap0.trainerOnly.finalReport }; });
+  await page.click('#restoreYes');
+  await page.waitForTimeout(130);                                   // 복원이 저장소를 읽는 중
+  const mid = await page.evaluate(async () => { const readsAtClear = window.__reads; window.confirm = () => true; await clearAll(); return { readsAtClear }; });
+  await page.waitForTimeout(2500);                                  // 복원 쪽의 나머지 처리(자동 백업 읽기, 0.8초 뒤 다시 그리기)가 끝날 시간
+  const st = await page.evaluate(() => ({ reads: window.__reads, toasts: window.__toasts, ai: Object.keys(AI_HISTORY.narrative).length + Object.keys(AI_HISTORY.clinical).length, report: (AI_HISTORY.report.results || []).length,
+    memo: TRAINER_ONLY.finalReport, narr: document.querySelectorAll('[id^="narr_"]').length, shots: TESTS.filter(t => SHOTS[t.id] && (SHOTS[t.id].B.img || SHOTS[t.id].A.img)).length, name: document.getElementById('cName').value }));
+  assert.deepEqual(pre, { ai: true, memo: '홍길동 메모' }, '자동 백업에 AI 소견·메모가 들어 있어야 의미 있는 검사');
+  assert.ok(mid.readsAtClear >= 1 && mid.readsAtClear < 12, '복원이 진행 중일 때 초기화했어야 의미 있는 검사: ' + JSON.stringify(mid));
+  assert.deepEqual({ ai: st.ai, report: st.report, memo: st.memo, narr: st.narr, shots: st.shots, name: st.name }, { ai: 0, report: 0, memo: '', narr: 0, shots: 0, name: '' }, '복원 도중 초기화했는데 이전 회원의 기록이 되돌아옴: ' + JSON.stringify(st).slice(0, 300));
+  assert.ok(!st.toasts.some(m => /복원 완료/.test(m)), '초기화한 뒤에 "복원 완료"가 뜸: ' + JSON.stringify(st.toasts));
+  return `복원 중(읽기 ${mid.readsAtClear}회째) 초기화 → 빈 세션 유지`;
+});

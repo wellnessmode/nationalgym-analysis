@@ -535,3 +535,9 @@ test('변화 판정: 오차가 숫자가 아니어도(NaN) 같은 값·둘 다 �
   // 표에서는 주의 → 정상으로 바뀌는 16° → 5°: '변화 없음'이 되면 표의 판정과 어긋난다
   const h = NGM.change('headOffsetAngle', 16, 5); assert.equal(h.lvB, 'warn'); assert.equal(h.lvA, 'ok'); assert.equal(h.verdict, 'better');
 });
+
+test('재현성 실험 도구: 씨앗이 정수가 아니면 돌지 않는다(다른 씨앗인 줄 알고 같은 난수열을 두 번 세지 않게)', () => {
+  const { spawnSync } = require('node:child_process'), path = require('node:path');
+  const run = seed => spawnSync(process.execPath, [path.join(__dirname, '../repeat-test/run.js')], { env: Object.assign({}, process.env, { SEED: seed }), encoding: 'utf8', timeout: 20000 });
+  for (const bad of ['abc', '7.9', '4294967296', '-1', ' ', '0x10', '1e3', '7.0', '-0', ' 7']) { const r = run(bad); assert.equal(r.status, 2, `SEED=${bad} 는 거부돼야 한다(종료 코드 ${r.status})`); assert.match(r.stderr, /SEED/); }
+});
