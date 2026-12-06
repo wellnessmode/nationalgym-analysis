@@ -3,7 +3,7 @@
 const assert = require('node:assert/strict');
 const path = require('path');
 const { launch, makeCamVideo, startOrientation, CACHE, ROOT } = require('./harness.js');
-const { pose, standing, toPlane, project } = require(path.join(ROOT, 'tools/tests/skel.js'));
+const { pose, standing, toPlane, project, supine } = require(path.join(ROOT, 'tools/tests/skel.js'));
 
 async function withApp(fn, opt) { const h = await launch(opt); try { const r = await fn(h.page, h); assert.deepEqual(h.errors, [], '페이지 오류'); return r; } finally { await h.close(); } }
 const HELPERS = () => {
@@ -122,5 +122,43 @@ exports['동작 검사 녹화: 영상 전체 분석값이 지표·등급·화면
     assert.deepEqual(r.findings, [['왼팔 가동범위 제한', 'ok']]); assert.equal(r.sub.flex, 100);
     assert.ok(Math.abs(r.edited - 120) < 3, `점을 고친 뒤 값 ${r.edited}`);
     return `영상 분석 ${r.v.toFixed(0)}° · 점 수정 후 ${r.edited.toFixed(0)}° · 등급 ${r.g.g}`;
+  }, { camVideo: makeCamVideo('cam_rot0', CACHE + '/img/front.jpg', { still: 30 }) });
+};
+
+// 누워 다리 올리기: 검사가 끝나고 일어나 앉는 동작은 '몸통-다리 각'이 커져 다리 올리기처럼 보인다.
+// 녹화 중 대표 장면 선택(_recTrack)과 영상 분석(코어) 모두 그 구간을 빼야 한다. 관절 타임라인은 합성 골격.
+exports['누워 다리 올리기 녹화: 끝나고 일어나 앉는 장면이 최대각·대표 사진으로 잡히지 않는다'] = () => {
+  const f = { W: 360, H: 640, scale: 2.6, quarter: 90 };
+  const sitUp = (P, deg) => { const o = {}; for (const k in P) o[k] = { ...P[k] }; const hx = 80, hy = 12, t = -deg * Math.PI / 180;
+    for (let i = 0; i <= 22; i++) { const p = o[i]; if (!p) continue; const dx = p.X - hx, dy = p.Y - hy; p.X = hx + dx * Math.cos(t) - dy * Math.sin(t); p.Y = hy + dx * Math.sin(t) + dy * Math.cos(t); } return o; };
+  const seq = []; for (let i = 0; i < 10; i++) seq.push([3, 0]); for (let a = 3; a <= 66; a += 3) seq.push([a, 0]); for (let i = 0; i < 12; i++) seq.push([66, 0]); for (let a = 66; a >= 3; a -= 4) seq.push([a, 0]);
+  for (let i = 0; i < 6; i++) seq.push([3, 0]); const nLying = seq.length; for (let d = 0; d <= 80; d += 8) seq.push([3, d]); for (let i = 0; i < 10; i++) seq.push([3, 80]);
+  const lms = seq.map(([a, d]) => project(sitUp(supine({ side: 'L', raise: a, opp: 0 }), d), f));
+  return withApp(async page => {
+    await page.evaluate(HELPERS);
+    const r = await page.evaluate(async ({ lms, nLying }) => {
+      startAnalysis('full'); openCam('slr_l', 'B');
+      await new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { if (poseLMVideo && document.getElementById('camVid').videoWidth) { clearInterval(iv); res(); } else if (Date.now() - t0 > 40000) { clearInterval(iv); rej(new Error('카메라 준비 시간 초과')); } }, 100); });
+      startRecord(); stopLiveTracking(); _recFrames = []; _recTv = []; _recBest = null; _recReps = 0; _recPhase = 'low'; _recMin = Infinity; _recMax = -Infinity; _recSmoothBuf = [];
+      document.getElementById('camOv').classList.add('show');
+      const inFrame = lms.map(lm => _inFrame(lm)).filter(Boolean).length;
+      let bestAtLying = null; lms.forEach((lm, i) => { _recTrack(lm); if (i === nLying - 1) bestAtLying = _recBest && _recBest.score; });
+      const out = { inFrame, n: lms.length, frames: _recFrames.length, bestAtLying, bestFinal: _recBest && _recBest.score, hud: document.getElementById('camRecHud').innerText };
+      await stopRecord();
+      await new Promise((res, rej) => { const t0 = Date.now(); const iv = setInterval(() => { const s = SHOTS.slr_l && SHOTS.slr_l.B; if (s && s.motion && s.canvas) { clearInterval(iv); res(); } else if (Date.now() - t0 > 20000) { clearInterval(iv); rej(new Error('동작 분석 저장 시간 초과')); } }, 50); });
+      const s = SHOTS.slr_l.B; out.v = shotMetrics('slr_l', 'B').slrAngleL; out.upright = s.motion.upright; out.keys = s.motion.metrics.map(x => x.key); out.photo = calcM(s.pose, s.canvas.width, s.canvas.height, { tid: 'slr_l' }).slrAngleL; out.g0 = shotGrade('slr_l', 'B'); s.meta.gateOk = true; s.meta.issue = ''; out.g = shotGrade('slr_l', 'B'); out.mounted = s.meta.mounted;
+      return out;
+    }, { lms, nLying });
+    assert.equal(r.inFrame, r.n, '합성 골격이 화면 안에 있어야 의미 있는 검사'); assert.equal(r.frames, r.n, '타임라인에는 전 구간이 기록된다');
+    assert.ok(Math.abs(r.bestAtLying - 66) < 1.5, `누운 구간의 정점 ${r.bestAtLying}`);
+    assert.ok(Math.abs(r.bestFinal - 66) < 1.5, `일어나 앉은 뒤에도 대표 장면은 그대로여야 한다: ${r.bestFinal}`);
+    assert.match(r.hud, /누운 자세에서만/);
+    assert.ok(Math.abs(r.v - 66) < 1.5, `영상 분석 최대각 ${r.v} (일어나 앉은 80°가 섞이면 안 된다)`); assert.ok(r.upright >= 10);
+    assert.ok(Math.abs(r.photo - 66) < 1.5, `대표 사진의 각도 ${r.photo}`); assert.ok(!r.keys.includes('slrOpp'));
+    // 기울기 센서가 없어 거치 여부를 확인하지 못한 녹화는 '정밀'이 아니다(예전: 정밀로 저장)
+    // (가짜 카메라에는 서 있는 사람이 보이므로 녹화 시작 조건은 미충족으로 기록된다 → 그 사유를 걷어낸 뒤의 등급을 본다)
+    assert.equal(r.g0.g, 'B'); assert.match(r.g0.why, /촬영 조건 미충족/);
+    assert.equal(r.mounted, null); assert.equal(r.g.g, 'B'); assert.match(r.g.why, /거치 여부/);
+    return `최대 ${r.v.toFixed(0)}° · 일어나 앉은 프레임 ${r.upright}장 제외`;
   }, { camVideo: makeCamVideo('cam_rot0', CACHE + '/img/front.jpg', { still: 30 }) });
 };

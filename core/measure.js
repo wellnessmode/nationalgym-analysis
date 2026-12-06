@@ -93,10 +93,13 @@ function faceDir(P,scale){ const eps=(scale||1)*0.004;
 }
 // 어깨 외전(옆으로 들기): 몸통 축(어깨 중점→골반 중점) 대비 위팔(어깨→팔꿈치) 각. 0=내림, 180=머리 위.
 // 화면 수직이 아니라 몸통 기준이라 몸통을 옆으로 기울여 보상해도 값이 부풀지 않는다.
+// 몸통 축은 좌우 쌍의 중점끼리 잇는다. 한 관절의 가시성이 기준(0.4) 위아래로 오르내릴 때마다
+// '중점 축 ↔ 같은 쪽 어깨-골반 축'으로 정의가 바뀌면 같은 자세에서 값이 6° 안팎 튄다(어깨가 골반보다 넓어서).
+const both=(P,a,b)=>P[a]&&P[b]&&P[a].v>=0.05&&P[b].v>=0.05&&(P[a].v>=VIS||P[b].v>=VIS);
 function abduction(P,side){ const I=IDX[side]; if(!okP(P,I.sh))return null;
   const end=okP(P,I.el)?P[I.el]:(okP(P,I.wr)?P[I.wr]:null); if(!end)return null;
   let tx=0,ty=1;
-  if(has(P,11,12,23,24)){ const ms=mid(P[11],P[12]), mh=mid(P[23],P[24]); tx=mh.x-ms.x; ty=mh.y-ms.y; }
+  if(both(P,11,12)&&both(P,23,24)){ const ms=mid(P[11],P[12]), mh=mid(P[23],P[24]); tx=mh.x-ms.x; ty=mh.y-ms.y; }
   else if(okP(P,I.hip)){ tx=P[I.hip].x-P[I.sh].x; ty=P[I.hip].y-P[I.sh].y; }
   return between(end.x-P[I.sh].x,end.y-P[I.sh].y,tx,ty);
 }
@@ -108,6 +111,18 @@ function legRaise(P,side){ const I=IDX[side], J=IDX[side==='L'?'R':'L']; if(!okP
   if(!S||!F)return null; const a=between(F.x-P[I.hip].x,F.y-P[I.hip].y,S.x-P[I.hip].x,S.y-P[I.hip].y);
   return a==null?null:180-a;
 }
+// 몸통 방향(골반→어깨) 단위 벡터 — 누워 다리 올리기에서 '아직 누워 있는가'를 가리는 데 쓴다.
+function trunkVec(P){ const sh=pair(P,11,12), hp=pair(P,23,24); if(!sh||!hp)return null; const d=dist(sh,hp); return d>0?{x:(sh.x-hp.x)/d,y:(sh.y-hp.y)/d}:null; }
+NGM.trunkDir=function(lm,aspect){ return lm?trunkVec(toIso(lm,aspect||1,0)):null; };
+NGM.SLR_TRUNK_DEV=25; // 몸통이 누운 방향에서 이만큼(°) 넘게 벗어나면 일어나 앉는 중으로 본다
+// 영상에서의 다리 올리기 각: '그 순간의 몸통'이 아니라 '누워 있을 때의 몸통 방향(고정 축)' 대비로 잰다.
+// 순간 몸통 기준이면 어깨만 12° 들어도 각도가 12° 부풀어 58°(주의)가 70°(정상)로 나온다.
+function legRaiseAxis(P,side,ax){ const I=IDX[side]; if(!ax||!okP(P,I.hip))return null;
+  const F=okP(P,I.ank)?P[I.ank]:(okP(P,I.knee)?P[I.knee]:null); if(!F)return null;
+  const a=between(F.x-P[I.hip].x,F.y-P[I.hip].y,ax.x,ax.y); return a==null?null:180-a; }
+// 녹화 중 실시간 정점 선택용: base = 지금까지의 몸통 방향 중앙값(단위 벡터)
+NGM.slrRaise=function(lm,aspect,base){ if(!lm||!base)return null; const P=toIso(lm,aspect||1,0);
+  const l=legRaiseAxis(P,'L',base), r=legRaiseAxis(P,'R',base); if(l==null&&r==null)return null; return Math.max(l==null?-1:l,r==null?-1:r); };
 function kneeAngle(P,side){ const I=IDX[side]; return has(P,I.hip,I.knee,I.ank)?angle3(P[I.hip],P[I.knee],P[I.ank]):null; } // 180=폄
 function trunkFlexOf(P){ const sh=pair(P,11,12), hp=pair(P,23,24); return sh&&hp?fromUp(hp,sh):null; }
 
@@ -167,14 +182,19 @@ function progress(tid,P){
     case 'slr_l': case 'slr_r': { const a=legRaise(P,'L'), b=legRaise(P,'R'); if(a==null&&b==null)return null; return Math.max(a==null?-1:a,b==null?-1:b); }
     case 'sh_flex_l': return abduction(P,'L');
     case 'sh_flex_r': return abduction(P,'R');
-    case 'ohs_l': case 'ohs_b': case 'sq30': { const h=pair(P,23,24), a=pair(P,27,28); if(!h)return null; return a?(h.y-a.y):h.y; } // 골반이 발목 쪽으로 내려갈수록 커짐
+    // 골반이 발목 쪽으로 내려갈수록 커짐. 발목이 안 보이는 프레임은 건너뛴다 —
+    // 예전처럼 그 프레임만 '골반 높이'로 바꿔 넣으면 값의 척도가 달라 가짜 반복이 하나 더 세어진다.
+    case 'ohs_l': case 'ohs_b': case 'sq30': { const h=pair(P,23,24), a=pair(P,27,28); return h&&a?(h.y-a.y):null; }
     case 'sku': case 'sku_r': case 'sls_l': case 'sls_r': { const h=pair(P,23,24); const ks=[25,26].filter(i=>okP(P,i)).map(i=>P[i].y); if(!h||!ks.length)return null; return h.y-Math.min(...ks); } // 든 무릎이 골반보다 높을수록 커짐
     case 'trunk_l': return trunkFlexOf(P);
   }
   return null;
 }
 const MIN_AMP={slr_l:12,slr_r:12,sh_flex_l:12,sh_flex_r:12,trunk_l:12,ohs_l:0.05,ohs_b:0.05,sq30:0.05,sku:0.04,sku_r:0.04};
-// 진행 스칼라 → 0~1 정규화 + 반복 구간. 히스테리시스(0.3/0.7)로 떨림에 의한 유령 반복을 막는다.
+// 진행 스칼라 → 0~1 정규화 + 반복 구간. 히스테리시스(0.2/0.4)로 떨림에 의한 유령 반복을 막는다.
+// 가장 깊은 반복의 40% 넘게 간 동작은 반복으로 센다 — 예전 기준(0.7)은 조금 얕은 반복을 통째로 버려,
+// 반복 간 중앙값이 가장 깊은 반복 쪽으로 치우쳤다(88·92·112° → 112°, 실제 가운데 값은 92°).
+NGM.REP_HI=0.4; NGM.REP_LO=0.2;
 function segment(prog,minAmp){
   const vals=prog.filter(v=>v!=null);
   const out={lo:null,hi:null,amp:0,p:prog.map(()=>null),reps:[]};
@@ -186,8 +206,8 @@ function segment(prog,minAmp){
   if(amp<minAmp)return out;
   let state='low', start=0, peak=-1, lastLow=0;
   for(let i=0;i<p.length;i++){ const v=p[i]; if(v==null)continue;
-    if(state==='low'){ if(v<=0.3)lastLow=i; if(v>=0.7){ state='high'; start=lastLow; peak=i; } }
-    else { if(v>p[peak])peak=i; if(v<=0.3){ out.reps.push({i0:start,iPeak:peak,i1:i}); state='low'; lastLow=i; } }
+    if(state==='low'){ if(v<=NGM.REP_LO)lastLow=i; if(v>=NGM.REP_HI){ state='high'; start=lastLow; peak=i; } }
+    else { if(v>p[peak])peak=i; if(v<=NGM.REP_LO){ out.reps.push({i0:start,iPeak:peak,i1:i}); state='low'; lastLow=i; } }
   }
   if(state==='high')out.reps.push({i0:start,iPeak:peak,i1:p.length-1,open:true}); // 정점에서 녹화가 끝난 경우
   return out;
@@ -195,9 +215,12 @@ function segment(prog,minAmp){
 NGM.progress=function(tid,lm,aspect,roll){ return progress(tid,toIso(NGM.normalizeView(lm,tid).lm,aspect,roll)); };
 NGM.segment=segment;
 
-// 반복별 구간 통계 → 반복 간 중앙값. 구간: 그 반복 안에서 진행도 p가 thr 이상인 프레임.
+// 반복별 구간 통계 → 반복 간 중앙값. 구간: 그 반복 안에서 진행도 p가 '그 반복의 정점 × thr' 이상인 프레임.
+// 전체 녹화의 최댓값 기준으로 자르면 얕게 앉은 반복은 구간이 비어 통째로 빠지고, 깊은 반복만 남아 값이 좋게 치우친다.
 function repStat(series,seg,thr,how){
-  const one=(i0,i1)=>{ const xs=[]; for(let i=i0;i<=i1;i++){ if(seg.p[i]!=null&&seg.p[i]>=thr&&series[i]!=null)xs.push(series[i]); }
+  const one=(i0,i1)=>{ let pk=-Infinity; for(let i=i0;i<=i1;i++){ if(seg.p[i]!=null&&seg.p[i]>pk)pk=seg.p[i]; }
+    if(pk===-Infinity)return null; const cut=thr*Math.min(1,pk);
+    const xs=[]; for(let i=i0;i<=i1;i++){ if(seg.p[i]!=null&&seg.p[i]>=cut&&series[i]!=null)xs.push(series[i]); }
     if(!xs.length)return null;
     return how==='min'?quantile(xs,0.1):how==='max'?quantile(xs,0.9):med(xs); };
   if(seg.reps.length){ const per=seg.reps.map(r=>one(r.i0,r.i1)).filter(v=>v!=null); return {val:per.length?med(per):null,per}; }
@@ -213,9 +236,20 @@ NGM.analyzeMotion=function(tid,frames,opt){
   if(frames.length<10)return R;
   const F=frames.map(f=>toIso(NGM.normalizeView(f.lm,tid).lm,aspect,opt.roll||0));
   const sec=i=>+(frames[clamp(i,0,frames.length-1)].t/1000).toFixed(1);
-  const prog=F.map(P=>progress(tid,P));
+  let prog=F.map(P=>progress(tid,P));
+  // 스쿼트인데 발목이 영상 대부분에서 안 보이면(발이 잘림) 골반 높이만으로 진행도를 잡는다 — 영상 전체에 같은 척도를 쓴다.
+  if((tid==='ohs_l'||tid==='ohs_b'||tid==='sq30')&&prog.filter(v=>v!=null).length<F.length*0.5)prog=F.map(P=>{ const h=pair(P,23,24); return h?h.y:null; });
+  // 누워 다리 올리기: 몸통이 누운 방향에서 벗어난 프레임(검사 뒤 일어나 앉는 동작)은 뺀다.
+  //  '몸통-다리 각'은 다리를 올려도, 윗몸을 일으켜도 똑같이 커지기 때문에 이걸 안 빼면 일어나 앉은 장면이 최대각이 된다.
+  let lying=null, slrAx=null;
+  if(tid==='slr_l'||tid==='slr_r'){ const tv=F.map(trunkVec), bx=med(tv.map(v=>v?v.x:null)), by=med(tv.map(v=>v?v.y:null));
+    if(bx!=null&&by!=null&&Math.hypot(bx,by)>0.5){ slrAx={x:bx,y:by};
+      lying=tv.map(v=>{ if(!v)return true; const dv=between(v.x,v.y,bx,by); return dv==null||dv<=NGM.SLR_TRUNK_DEV; });
+      prog=F.map((P,i)=>{ if(!lying[i])return null; const a=legRaiseAxis(P,'L',slrAx), b=legRaiseAxis(P,'R',slrAx); return a==null&&b==null?null:Math.max(a==null?-1:a,b==null?-1:b); });
+      R.upright=lying.filter(x=>!x).length; } }
   const seg=segment(prog,MIN_AMP[tid]||12);
-  if(!R.reps)R.reps=seg.reps.filter(r=>!r.open).length;
+  // 반복 횟수는 통계를 낸 그 구간 수를 쓴다(녹화 중 실시간 카운트는 구간을 못 찾았을 때만).
+  R.reps=seg.reps.filter(r=>!r.open).length||R.reps;
   R.segReps=seg.reps.length;
   const push=(key,label,val,unit,level,desc,tier)=>R.metrics.push({key,label,val,unit:unit||'',level,desc:desc||'',tier:tier||'C'});
   const ev=(i,label,level)=>R.events.push({t:sec(i),label,level});
@@ -314,12 +348,13 @@ NGM.analyzeMotion=function(tid,frames,opt){
       if(e!=null&&e<155){ R.values.elbowBend=e; push('elbowBend','팔꿈치 굽힘',e.toFixed(0),'°','warn','팔을 든 구간에서 팔꿈치가 굽음(180°=폄)','C'); ev(peakIdx(),`팔꿈치 굽힘 ${e.toFixed(0)}°`,'warn'); } }
   }
   else if(tid==='slr_l'||tid==='slr_r'){
-    const L=S(P=>legRaise(P,'L')), Rr=S(P=>legRaise(P,'R'));
+    const up=i=>!lying||lying[i];
+    const L=S(P=>slrAx?legRaiseAxis(P,'L',slrAx):legRaise(P,'L')).map((v,i)=>up(i)?v:null), Rr=S(P=>slrAx?legRaiseAxis(P,'R',slrAx):legRaise(P,'R')).map((v,i)=>up(i)?v:null);
     const raise=movMed(L.map((a,i)=>{ const b=Rr[i]; if(a==null&&b==null)return null; return Math.max(a==null?-1:a,b==null?-1:b); }),7);
     const opp=L.map((a,i)=>a==null||Rr[i]==null?null:Math.min(a,Rr[i]));
     let pi=-1,pv=-Infinity; raise.forEach((v,i)=>{ if(v!=null&&v>pv){pv=v;pi=i;} });
     if(pi>=0){ const lv=levelMin(pv,70+adj,55+adj); const key=tid==='slr_l'?'slrAngleL':'slrAngleR'; R.values[key]=pv;
-      push(key,'다리 올리기 최대각',pv.toFixed(0),'°',lv,'몸통 축 대비 다리 각(0.2초 중앙값의 최댓값). 목표 70° 이상','A');
+      push(key,'다리 올리기 최대각',pv.toFixed(0),'°',lv,'누워 있을 때의 몸통 방향 대비 다리 각(0.2초 중앙값의 최댓값). 일어나 앉는 구간은 제외. 목표 70° 이상','A');
       ev(pi,`최대 ${pv.toFixed(0)}°`,lv);
       const w=[]; for(let i=Math.max(0,pi-5);i<=Math.min(F.length-1,pi+5);i++)w.push(i);
       const upSide=(L[pi]!=null&&(Rr[pi]==null||L[pi]>=Rr[pi]))?'L':'R';
@@ -417,15 +452,26 @@ NGM.score=function(map,opt){
   return sw?Math.round(sp/sw):null;
 };
 // Before→After 변화 판정. 측정 오차(최소검출변화 = 1.96·√(uB²+uA²)) 안이면 '변화 없음'.
-NGM.change=function(key,before,after,uB,uA){
-  const d=NGM.DEF[key]; if(!d||typeof before!=='number'||typeof after!=='number')return {verdict:'na',delta:null,mdc:null};
+// 가동범위(큰 값)가 아닌 지표는 '정상 범위 안에서의 움직임'을 변화로 치지 않는다 — 판정이 그 범위를 똑같이 정상으로 보기 때문.
+//  · 한쪽 방향 지표(max·min): 두 값을 정상 범위의 경계로 당겨 놓고 비교한다(eff).
+//    귀가 어깨보다 뒤에 있는 −14° → −2°, 무릎 간격 +15% → +2% 는 둘 다 정상이지 '악화'가 아니다. 10° → −14° 도 '24° 개선'이 아니라 경계(9°)까지의 1°다.
+//  · 좌우 기울기(absmax): 화면에 보이는 판정이 둘 다 정상이면 변화 없음. 한쪽이라도 정상 밖이면 실제 차이로 본다(6° → 1° 는 5° 개선).
+//  delta 는 화면에 보여 줄 실제 차이, eff 는 판정에 쓴 차이.
+// verdict: better | worse | same | flip(기운 쪽이 반대로 바뀜 — 크기는 비슷) | na
+NGM.change=function(key,before,after,uB,uA,opt){
+  const d=NGM.DEF[key]; if(!d||typeof before!=='number'||typeof after!=='number'||!isFinite(before)||!isFinite(after))return {verdict:'na',delta:null,mdc:null};
   const ub=uB==null?d.sem:Math.max(uB,d.sem*0.6), ua=uA==null?d.sem:Math.max(uA,d.sem*0.6);
   const mdc=1.96*Math.sqrt(ub*ub+ua*ua);
-  let delta, good;
-  if(d.kind==='min'){ delta=after-before; good=delta; }
-  else if(d.kind==='absmax'){ delta=Math.abs(after)-Math.abs(before); good=-delta; }
-  else { delta=after-before; good=-delta; }
-  return {delta,mdc,verdict:Math.abs(delta)<mdc?'same':(good>0?'better':'worse')};
+  const rom=!!ROM_KEYS[key], ok=d.ok+((opt&&opt.romAdj&&rom)?opt.romAdj:0);
+  let delta, eff, good;
+  if(d.kind==='min'){ delta=after-before; eff=rom?delta:Math.min(after,ok)-Math.min(before,ok); good=eff; }
+  else if(d.kind==='absmax'){ delta=Math.abs(after)-Math.abs(before);
+    const bothOk=NGM.judge(key,before,{u:uB==null?undefined:uB}).level==='ok'&&NGM.judge(key,after,{u:uA==null?undefined:uA}).level==='ok';
+    eff=bothOk?0:delta; good=-eff; }
+  else { delta=after-before; eff=Math.max(after,ok)-Math.max(before,ok); good=-eff; }
+  let verdict=Math.abs(eff)<mdc?'same':(good>0?'better':'worse');
+  if(verdict==='same'&&d.kind==='absmax'&&d.signed&&before*after<0&&Math.abs(before)>ok&&Math.abs(after)>ok&&Math.abs(after-before)>=mdc)verdict='flip';
+  return {delta,eff,mdc,verdict};
 };
 
 // ───────────────────────── 6. 기기 기울기 (중력) ─────────────────────────
@@ -456,6 +502,17 @@ NGM.ttaInvert=function(lm,v){ const s=v[0],dx=v[1],dy=v[2],fl=v[3];
 NGM.ttaForward=function(lm,v){ const s=v[0],dx=v[1],dy=v[2],fl=v[3];
   let o=lm.map(p=>p?{x:0.5+dx+(fl?-s:s)*(p.x-0.5),y:0.5+dy+s*(p.y-0.5),z:p.z||0,visibility:(typeof p.visibility==='number'?p.visibility:1)}:null);
   return fl?swapLR(o):o; };
+// 변형본마다 모델이 좌우 라벨을 다르게 붙일 수 있다(앞·뒤를 헷갈릴 때). 그대로 관절별 중앙값을 내면
+// 왼쪽·오른쪽 위치가 섞여 어깨·골반 폭이 가운데로 무너진다 → 중앙값을 내기 전에 다수 쪽 라벨로 맞춘다.
+// 반반으로 갈리면 검사가 기대하는 방향(정면/후면)을 따른다. 최종 좌우 교정은 측정할 때 normalizeView 가 한다.
+NGM.alignSets=function(sets,tid){
+  sets=(sets||[]).filter(Boolean); if(sets.length<2)return sets;
+  const sgn=st=>{ let d=0,n=0; [[11,12],[23,24]].forEach(([l,r])=>{ const L=st[l],Rr=st[r]; if(L&&Rr){ d+=L.x-Rr.x; n++; } }); return n&&Math.abs(d/n)>0.02?Math.sign(d):0; };
+  const sg=sets.map(sgn), pos=sg.filter(v=>v>0).length, neg=sg.filter(v=>v<0).length; if(!pos||!neg)return sets;
+  let maj=pos>neg?1:(neg>pos?-1:0);
+  if(!maj){ const view=VIEW[tid]; maj=view==='back'?-1:1; }
+  return sets.map((st,i)=>sg[i]===-maj?swapLR(st):st);
+};
 // 여러 번 인식한 결과의 관절별 중앙값 + 흩어짐(정규화 좌표의 표준편차)
 NGM.medianPose=function(sets){
   sets=sets.filter(Boolean); if(!sets.length)return null;
@@ -472,7 +529,10 @@ NGM.medianPose=function(sets){
 // 거리: 몸 크기(뼈 길이로 추정한 키)가 영상 높이의 46~74%. 폰을 세로로 든 일반 카메라 기준 약 2~3m.
 //  더 가까우면 원근 왜곡이 커지고 가장자리 렌즈 왜곡에 걸린다. 모델은 사람 영역을 잘라 256×256으로 줄여서 보므로,
 //  화면을 더 크게 채운다고 인식이 정밀해지지 않는다. 누운 검사는 몸이 영상의 긴 변을 따라 눕는다(긴 변의 60~98%).
-NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillMax:0.004,boneCv:0.10,sideYawMax:0.22};
+// 정지: 최근 0.4초 동안 핵심 관절이 제자리에서 흩어진 정도(관절별 위치 표준편차의 평균)가 키의 0.45% 미만.
+//  예전 기준(프레임 사이 이동량)은 프레임률에 따라 달라졌다 — 초당 30장 기기에서는 초속 30cm로 움직여도 통과.
+//  0.45% = 예전 기준과 같은 수준의 인식 떨림은 허용하되, 실제 이동은 프레임률과 무관하게 초속 약 7cm에서 막는다(잠정값).
+NGM.GATE={visMin:0.6,sizeMin:0.46,sizeMax:0.74,supMin:0.60,supMax:0.98,centerTol:0.16,rollMax:3,pitchMax:12,stillSpread:0.0045,stillWin:400,boneCv:0.10,sideYawMax:0.22,resetShift:0.02};
 // 몸 크기 추정: 몸통(어깨 중점→골반 중점)·허벅지·정강이 길이를 키 대비 표준 비율로 나눈 값들 가운데 둘째로 큰 값.
 //  카메라 쪽으로 향한 뼈는 짧게 찍히므로 큰 쪽을 믿되, 하나가 튀는 것은 걸러낸다. 반환: 키 / 영상 높이 (자세·방향과 무관).
 //  '필요 관절의 세로 범위'로 재면 숙인 자세(전굴)나 코·발목을 안 쓰는 검사에서 같은 거리라도 값이 달라진다.
@@ -507,7 +567,17 @@ NGM.requiredJoints=function(tid,lm){
   if(tid==='trunk_l'){ const s=ids=>ids.reduce((x,i)=>x+(lm[i]?(lm[i].visibility||0):0),0); return s([11,23,25])>=s([12,24,26])?[11,23,25]:[12,24,26]; }
   return REQ[tid]||REQ._default;
 };
-// a:{lm, tid, hist(최근 프레임들 — 오래된 것부터), aspect, level:{roll,pitch}|null}
+// 자세를 풀었는가: 기준 자세(직전 촬영)에서 핵심 관절이 벗어난 거리 ÷ 키. 둘째로 많이 움직인 관절을 본다
+// (한 관절만 튀는 오인식은 무시, 제자리걸음·무릎 굽히기는 다리의 두 관절이 함께 움직이므로 잡힌다).
+NGM.poseShift=function(ref,lm,aspect,tid){
+  if(!ref||!lm)return null; const asp=aspect||1, req=NGM.requiredJoints(tid,lm);
+  const c0=[11,12,23,24,25,26,27,28].filter(i=>req.indexOf(i)>=0), ids=c0.length>=3?c0:[11,12,23,24,25,26,27,28];
+  const size=NGM.bodySize(ref,asp)||NGM.bodySize(lm,asp); if(!size)return null;
+  const ds=[]; ids.forEach(i=>{ const p=ref[i],q2=lm[i]; if(p&&q2&&(p.visibility||0)>=.5&&(q2.visibility||0)>=.5)ds.push(Math.hypot((p.x-q2.x)*asp,p.y-q2.y)); });
+  if(ds.length<3)return null; ds.sort((x,y)=>y-x); return ds[1]/size;
+};
+// a:{lm, tid, hist(최근 프레임들 — 오래된 것부터), histT(각 프레임의 시각 ms — 있으면 시간 창으로 본다), aspect, level:{roll,pitch}|null,
+//    mirrored(화면이 좌우 반전으로 표시되는가 — 전면 카메라)}
 NGM.gate=function(a){
   const G=NGM.GATE, lm=a.lm, tid=a.tid, view=VIEW[tid]||'', asp=a.aspect||1, fails=[];
   const add=(code,msg)=>fails.push({code,msg});
@@ -527,7 +597,10 @@ NGM.gate=function(a){
   if(size!=null){ const sup=view==='supine';
     if(size<(sup?G.supMin:G.sizeMin))add('near','조금 더 가까이 와 주세요');
     else if(size>(sup?G.supMax:G.sizeMax))add('far','조금 더 뒤로 가 주세요'); }
-  if(cx!=null&&view!=='supine'&&Math.abs(cx-0.5)>G.centerTol)add('center',cx<0.5?'화면 가운데로 — 오른쪽으로 조금':'화면 가운데로 — 왼쪽으로 조금');
+  // 안내 방향은 '화면에 보이는 대로'. 전면 카메라는 미리보기가 좌우 반전이라 원본 좌표와 반대다
+  // (예전: 화면 오른쪽에 치우친 사람에게 "오른쪽으로"라고 안내 → 따라가면 더 벗어남).
+  if(cx!=null&&view!=='supine'&&Math.abs(cx-0.5)>G.centerTol){ const toRight=(cx<0.5)!==!!a.mirrored;
+    add('center',toRight?'가운데로 — 화면 오른쪽으로 조금':'가운데로 — 화면 왼쪽으로 조금'); }
   if(a.level&&view!=='supine'){
     if(Math.abs(a.level.roll)>G.rollMax)add('roll',a.level.tilt>0?'폰이 오른쪽으로 기울었어요 — 수평으로':'폰이 왼쪽으로 기울었어요 — 수평으로');
     else if(Math.abs(a.level.pitch)>G.pitchMax)add('pitch',a.level.pitch>0?'폰이 뒤로 젖혀졌어요 — 똑바로 세워 주세요':'폰이 앞으로 숙여졌어요 — 똑바로 세워 주세요');
@@ -539,19 +612,28 @@ NGM.gate=function(a){
   }
   // 정지·인식 안정: 이 검사가 실제로 쓰는(보이는) 관절만 본다. 측면에서 가려진 쪽 관절은 모델의 추정값이라
   // 가만히 서 있어도 흔들리고, 겹쳐 보이는 좌우 어깨·골반 사이 거리는 0에 가까워 변동률이 터진다.
-  const hist=a.hist||[];
+  const hist=a.hist||[], ht=(a.histT&&a.histT.length===hist.length)?a.histT:null;
   const CORE0=[11,12,23,24,25,26,27,28].filter(i=>req.indexOf(i)>=0), CORE=CORE0.length>=3?CORE0:[11,12,23,24,25,26,27,28];
-  let still=false;
-  if(hist.length>=6){ let mv=0,c=0;
-    for(let f=1;f<hist.length;f++)CORE.forEach(i=>{ const p=hist[f-1][i],q2=hist[f][i]; if(p&&q2&&(p.visibility||0)>.5&&(q2.visibility||0)>.5){ mv+=Math.hypot((p.x-q2.x)*asp,p.y-q2.y); c++; } });
-    still=c>0&&(mv/c)<G.stillMax; }
-  if(!still)add('still','그대로 잠시 멈춰 주세요');
+  // 정지 창: 시각이 있으면 최근 0.4초(프레임이 드문 기기는 최근 4장), 없으면 최근 10장.
+  let win=hist.slice(-10), ready=hist.length>=6;
+  if(ht){ const tN=ht[ht.length-1]; let k=ht.length-1; while(k>0&&tN-ht[k-1]<=G.stillWin)k--;
+    if(ht.length-k<4)k=Math.max(0,ht.length-4);
+    win=hist.slice(k); const span=tN-ht[k]; ready=win.length>=3&&span>=G.stillWin*0.6&&span<=1600; }
+  let still=false, spread=null;
+  if(ready){ const ref=size0||0.6;
+    const grp=ids=>{ let sum=0,c=0; ids.forEach(i=>{ const ps=win.map(f=>f[i]).filter(p=>p&&(p.visibility||0)>.5); if(ps.length>=3){ sum+=Math.hypot(sd(ps.map(p=>p.x*asp))||0,sd(ps.map(p=>p.y))||0); c++; } }); return c?sum/c/ref:null; };
+    spread=grp(CORE);
+    // 측면 자세 검사는 귀-어깨 관계를 재므로 머리도 멈춰 있어야 한다(몸만 보면 고개를 움직이는 중에도 '정지'로 통과한다).
+    if(tid==='lat'){ const ear=(lm[7]&&lm[8]&&(lm[8].visibility||0)>(lm[7].visibility||0))?8:7; const hs=grp([0,ear]); if(hs!=null)spread=Math.max(spread==null?0:spread,hs); }
+    still=spread!=null&&spread<G.stillSpread; }
+  // wait = 아직 판단할 만큼 프레임이 쌓이지 않음(움직였다는 뜻이 아니다), still = 움직이는 중
+  if(!ready)add('wait','그대로 잠시 멈춰 주세요'); else if(!still)add('still','그대로 잠시 멈춰 주세요');
   if(hist.length>=6){ const B=[[11,12],[23,24],[11,23],[12,24],[23,25],[24,26],[25,27],[26,28]].filter(([p,q2])=>CORE.indexOf(p)>=0&&CORE.indexOf(q2)>=0); let cs=0,cn=0;
     B.forEach(([p,q2])=>{ const ls=hist.slice(-6).map(f=>{ const A=f[p],Bq=f[q2]; return A&&Bq&&(A.visibility||0)>=.5&&(Bq.visibility||0)>=.5?Math.hypot((A.x-Bq.x)*asp,A.y-Bq.y):null; }).filter(x=>x!=null);
       if(ls.length>=4){ const m=mean(ls), sdv=sd(ls)||0; if(m>=0.04){ cs+=sdv/m; cn++; } } }); // 화면에서 너무 짧은 뼈는 제외(변동률이 의미 없다)
     if(cn&&cs/cn>G.boneCv)add('unstable','인식이 불안정해요 — 배경과 조명을 확인해 주세요'); }
   // size = 몸 크기(키/영상 높이, 누운 검사는 키/영상 긴 변). span 은 예전 이름(같은 값) — 저장된 촬영 조건·After 거리 비교가 쓴다.
-  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx};
+  return {ok:!fails.length,fails,issue:fails.length?fails[0].msg:'',code:fails.length?fails[0].code:'',pct:Math.max(0,100-fails.length*20),size,span:size,cx,spread};
 };
 
 root.NGM=NGM;

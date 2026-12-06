@@ -84,12 +84,13 @@ exports['촬영 차단: 폰이 5° 기울었거나 사람이 움직이면 자동
   assert.equal(tilted.done, false, '기울어진 채 촬영됨'); assert.equal(tilted.gate.code, 'roll', JSON.stringify(tilted.gate)); assert.match(tilted.gate.issue, /오른쪽으로 기울/);
   const moving = await withCam(makeCamVideo('cam_sway', IMG, { sway: 26 }), async page => {
     await startOrientation(page, { tilt: 0 });
-    const done = await shoot(page, 'ant', 'B', 9000, { reps: false });
-    return { done, codes: await page.evaluate(() => _lastGate.fails.map(f => f.code)) };
+    await page.evaluate(() => { window.__codes = {}; window.__n = 0; setInterval(() => { if (typeof _lastGate === 'object' && _lastGate.fails && document.getElementById('camOv').classList.contains('show')) { window.__n++; _lastGate.fails.forEach(f => { window.__codes[f.code] = (window.__codes[f.code] || 0) + 1; }); if (_lastGate.ok) window.__codes.ok = (window.__codes.ok || 0) + 1; } }, 100); });
+    const done = await shoot(page, 'ant', 'B', 12000, { reps: false });
+    return { done, ...(await page.evaluate(() => ({ codes: window.__codes, n: window.__n }))) };
   });
   assert.equal(moving.done, false, '움직이는 중에 촬영됨');
-  assert.ok(moving.codes.includes('still') || moving.codes.includes('unstable'), '사유: ' + moving.codes);
-  return `기울기 사유 "${tilted.gate.issue}" · 움직임 사유 ${moving.codes.join(',')}`;
+  assert.ok((moving.codes.still || 0) > moving.n * 0.5, `움직이는 동안 대부분 '정지 아님'이어야 한다: ${JSON.stringify(moving.codes)} / ${moving.n}`);
+  return `기울기 사유 "${tilted.gate.issue}" · 움직임: 관찰 ${moving.n}회 중 정지 아님 ${moving.codes.still || 0}회`;
 };
 
 exports['촬영 신뢰 등급: 손에 들고 찍거나 센서가 없으면 참고용, 오차 폭이 넓어진다'] = async () => {
@@ -113,8 +114,12 @@ exports['수동 셔터 + "여기까지만": 찍어 둔 1장으로 마무리하�
     await startOrientation(page, { tilt: 0 });
     await page.evaluate(() => { toggleStaticReps(true); if (AUTO_CAP) toggleAutoCap(); openCam('ant', 'B'); });
     await page.waitForFunction(() => typeof poseLMVideo !== 'undefined' && poseLMVideo && _lastGate && _lastGate.ok && levelSteady(), null, { timeout: 40000, polling: 200 });
-    await page.evaluate(() => armCapture()); // 수동 셔터 — 3초 카운트다운 뒤 1장
+    // 수동 셔터 — 3초 카운트다운 뒤 1장. 카운트다운 중 사람이 두 프레임 안 잡혀도(인식 누락) 끊기지 않아야 한다
+    await page.evaluate(() => { const o = poseLMVideo.detectForVideo.bind(poseLMVideo); window.__dropN = 0; window.__dropped = 0;
+      poseLMVideo.detectForVideo = (v, ts) => { if (window.__dropN > 0) { window.__dropN--; window.__dropped++; return { landmarks: [] }; } return o(v, ts); };
+      armCapture(); setTimeout(() => { window.__dropN = 2; }, 1200); });
     await page.waitForFunction(() => _repShots.length === 1, null, { timeout: 15000, polling: 100 });
+    assert.equal(await page.evaluate(() => window.__dropped), 2, '인식 누락 2프레임이 실제로 들어갔는지');
     const ui = await page.evaluate(() => ({ btn: document.getElementById('camRepDone').textContent, shown: document.getElementById('camRepDone').style.display, phase: _repPhase, open: document.getElementById('camOv').classList.contains('show') }));
     await page.evaluate(() => finishRepsEarly());
     await page.waitForFunction(() => { const s = SHOTS.ant && SHOTS.ant.B; return !!(s && s.pose && s.canvas) && !document.getElementById('camOv').classList.contains('show'); }, null, { timeout: 30000, polling: 200 });
@@ -127,3 +132,19 @@ exports['수동 셔터 + "여기까지만": 찍어 둔 1장으로 마무리하�
     assert.deepEqual(after, { reps: 0, phase: 'hold', timer: false }, '촬영 상태가 남아 있으면 다음 촬영에 섞인다');
     return `${ui.btn} → 등급 ${s.grade.label}`;
   });
+
+// 반복 촬영의 전제는 '자세를 풀었다 다시 서는 것'. 가만히 서 있기만 하면 같은 자세를 세 번 찍은 것이므로 정밀 등급을 주지 않는다.
+// (예전: 촬영 직후 이력이 비어 '정지 아님'으로 나온 몇 프레임을 움직임으로 세어, 느린 기기에서는 가만히 있어도 통과했다)
+exports['반복 촬영: 자세를 풀지 않고 가만히 서 있으면 9초 뒤 그냥 진행하되 "보통" 등급·오차 폭은 줄이지 않는다'] = () =>
+  withCam(makeCamVideo('cam_rot0', IMG, { still: 30 }), async page => {
+    await startOrientation(page, { tilt: 0 });
+    const t0 = Date.now();
+    assert.ok(await shoot(page, 'ant', 'B', 120000, { reps: true }), '촬영이 끝나지 않음: ' + JSON.stringify(await page.evaluate(() => ({ gate: _lastGate, reps: _repShots.length, phase: _repPhase, move: _repMoveMs }))));
+    const s = await snapshot(page, 'ant', 'B'), sem = await page.evaluate(() => NGM.DEF.shoulderTilt.sem);
+    assert.equal(s.meta.nRep, 3); assert.ok(s.meta.reps.slice(1).every(r => r.noReset === true), '2·3번째 촬영은 자세를 풀지 않은 것으로 기록: ' + JSON.stringify(s.meta.reps.map(r => r.noReset)));
+    assert.equal(s.grade.g, 'B'); assert.match(s.grade.why, /자세를 풀지 않았/);
+    assert.ok(s.u >= sem - 1e-9, `오차 폭을 줄이면 안 된다: ${s.u} (기본 ${sem})`);
+    assert.ok(Date.now() - t0 > 18000, '자세 풀기를 9초씩 두 번 기다렸어야 한다');
+    return `3회 촬영 · 등급 ${s.grade.label} — ${s.grade.why} · 오차 ±${s.u.toFixed(2)}°`;
+  });
+

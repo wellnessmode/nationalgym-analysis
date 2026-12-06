@@ -217,6 +217,24 @@ test('변화 판정: 측정 오차 안이면 "변화 없음"', () => {
   assert.equal(NGM.change('slrAngleL', 55, 72).verdict, 'better');
   assert.equal(NGM.change('headOffsetAngle', 20, 8).verdict, 'better');
   assert.equal(NGM.change('shoulderTilt', 4, undefined).verdict, 'na');
+  assert.equal(NGM.change('shoulderTilt', NaN, 3).verdict, 'na', '숫자가 아닌 입력을 "악화"로 내면 안 된다');
+  // 정상 범위 안에서의 움직임은 변화가 아니다(판정이 둘 다 정상인데 "악화"가 뜨면 안 된다)
+  assert.equal(NGM.change('headOffsetAngle', -14, -2).verdict, 'same', '귀가 어깨보다 뒤: 둘 다 정상');
+  assert.equal(NGM.change('headOffsetAngle', -2, -14).verdict, 'same');
+  assert.equal(NGM.change('headOffsetAngle', 10, -14).verdict, 'same', '경계(9°)까지 1°만 좋아진 것 — 24° 개선이 아니다');
+  assert.equal(NGM.change('kneeTrack', 15, 2).verdict, 'same', '무릎 간격 +15% → +2%: 둘 다 정상');
+  assert.equal(NGM.change('kneeTrack', -30, 0).verdict, 'better');
+  assert.equal(NGM.change('trunkShin', -8, 10).verdict, 'same');
+  assert.equal(NGM.change('armDrop', 172, 155).verdict, 'same');
+  assert.equal(NGM.change('shoulderTilt', 2.6, 0.2, 0.72, 0.72).verdict, 'same', '둘 다 수평 범위면 변화 없음');
+  assert.equal(NGM.change('shoulderTilt', 6, 1, 0.72, 0.72).verdict, 'better'); near(NGM.change('shoulderTilt', 6, 1, 0.72, 0.72).delta, -5, 1e-9, '보여 주는 차이는 실제 차이');
+  // 가동범위는 목표를 넘은 뒤의 변화도 변화다(숫자를 그대로 보여 주는 항목)
+  assert.equal(NGM.change('shoulderAbductionL', 162, 176).verdict, 'better');
+  assert.equal(NGM.change('shoulderAbductionL', 176, 162).verdict, 'worse');
+  // 기운 쪽만 반대로 바뀐 경우: 좋아진 것도 나빠진 것도 아니지만 '변화 없음'도 아니다
+  assert.equal(NGM.change('shoulderTilt', 6, -6, 0.72, 0.72).verdict, 'flip');
+  assert.equal(NGM.change('shoulderTilt', 2, -2, 0.72, 0.72).verdict, 'same', '정상 범위 안에서 방향만 바뀐 것은 변화가 아니다');
+  assert.equal(NGM.change('shoulderTilt', 6, -1, 0.72, 0.72).verdict, 'better');
 });
 
 test('기울기: beta·gamma → 영상 좌우 기울기·앞뒤 숙임 (화면 방향·카메라 방향 포함)', () => {
@@ -317,4 +335,165 @@ test('촬영 게이트 — 측면: 가려진 쪽 관절이 흔들려도 보이�
   // 보이는 쪽이 움직이면 막는다
   const mov = hist.map((h, k) => h.map((p, i) => [11, 23, 25, 27].includes(i) ? { ...p, x: p.x + k * 0.01 } : p));
   assert.ok(NGM.gate({ lm: mov[7], tid: 'lat', hist: mov, aspect: asp }).fails.some(x => x.code === 'still'));
+});
+
+// ───────── 검토에서 나온 약점들(동작 분석의 견고성 · 프레임률 독립성) ─────────
+test('동작 분석: 스쿼트 — 서 있는 동안 발목이 한두 프레임 안 보여도 반복이 하나 더 세어지지 않는다', () => {
+  const f = FRAMES[0], seq = squatSeq(104);
+  const mk = (k, vis) => project(toPlane(pose.armsOverhead(pose.squat(standing(), { knee: k, shin: k * 0.3, trunk: k * 0.33 }), 172), 'sideR'), { ...f, vis });
+  const clean = NGM.analyzeMotion('ohs_l', seq.map((k, i) => ({ t: i * 33, lm: mk(k) })), { aspect: f.W / f.H });
+  // 반복 사이 서 있는 구간의 두 프레임에서 발목 가시성이 떨어짐
+  const idx = seq.map((k, i) => (k === 0 && i > 20 ? i : -1)).filter(i => i >= 0).slice(2, 4);
+  const drop = NGM.analyzeMotion('ohs_l', seq.map((k, i) => ({ t: i * 33, lm: mk(k, idx.includes(i) ? { 27: 0.3, 28: 0.3 } : undefined) })), { aspect: f.W / f.H });
+  assert.equal(clean.reps, 3); assert.equal(drop.reps, 3, '가짜 반복'); assert.equal(drop.segReps, 3);
+  near(drop.values.squatDepth, clean.values.squatDepth, 1e-6);
+  // 발이 영상에서 잘려 발목이 끝까지 안 보이면 골반 높이만으로 센다(영상 전체에 같은 척도)
+  // (합성 투영은 프레임마다 몸을 가운데로 다시 맞추므로, 발목 위치를 고정해 실제 영상처럼 골반만 내려가게 한다)
+  const y0 = project(toPlane(standing(), 'back'), f)[27].y;
+  const cutFrames = seq.map((k, i) => { const lm = project(toPlane(pose.squat(standing(), { knee: k }), 'back'), { ...f, vis: { 27: 0.1, 28: 0.1, 29: 0.1, 30: 0.1, 31: 0.1, 32: 0.1 } }); const dy = y0 - lm[27].y; return { t: i * 33, lm: lm.map(p => p ? { ...p, y: p.y + dy } : p) }; });
+  const cut = NGM.analyzeMotion('ohs_b', cutFrames, { aspect: f.W / f.H });
+  assert.equal(cut.reps, 3, '발목 없이도 3회');
+});
+
+test('동작 분석: 스쿼트 — 반복마다 깊이가 다르면 가운데 값(얕은 반복을 빼고 깊은 것만 남기지 않는다)', () => {
+  const f = FRAMES[0], seq = []; for (let i = 0; i < 12; i++) seq.push(0);
+  for (const mx of [112, 100, 88]) { for (let k = 0; k <= mx; k += 8) seq.push(k); for (let i = 0; i < 8; i++) seq.push(mx); for (let k = mx; k >= 0; k -= 8) seq.push(k); for (let i = 0; i < 5; i++) seq.push(0); }
+  const R = NGM.analyzeMotion('ohs_l', seq.map((k, i) => ({ t: i * 33, lm: project(toPlane(pose.armsOverhead(pose.squat(standing(), { knee: k, shin: k * 0.3, trunk: k * 0.33 }), 172), 'sideR'), f) })), { aspect: f.W / f.H });
+  assert.equal(R.reps, 3);
+  near(R.values.squatDepth, 100, 0.5, `세 번(112·100·88)의 가운데 값이어야 한다 — 실제 ${R.values.squatDepth}`);
+});
+
+test('팔 옆으로 들기: 몸통 관절 하나의 가시성이 떨어져도 값이 튀지 않는다(축 정의 고정)', () => {
+  for (const f of [FRAMES[0], FRAMES[1]]) for (const a of [60, 120, 165]) {
+    const J = pose.abduct(standing(), 'R', a);
+    const full = SM(project(toPlane(J, 'back'), f), f, 'sh_flex_r', 0).shoulderAbductionR;
+    for (const j of [11, 23, 24]) { const dim = SM(project(toPlane(J, 'back'), { ...f, vis: { [j]: 0.3 } }), f, 'sh_flex_r', 0).shoulderAbductionR;
+      near(dim, full, 1e-6, `외전 ${a}° — 관절 ${j} 가시성 0.3`); }
+    near(full, a, 1e-6);
+  }
+});
+
+test('동작 분석: 누워 다리 올리기 — 끝나고 일어나 앉는 동작을 최대각으로 잡지 않는다', () => {
+  const sitUp = (P, deg) => { const o = {}; for (const k in P) o[k] = { ...P[k] }; const hx = 80, hy = 12;
+    [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22].forEach(i => { const p = o[i]; if (!p) return; const dx = p.X - hx, dy = p.Y - hy, t = -deg / D;
+      p.X = hx + dx * Math.cos(t) - dy * Math.sin(t); p.Y = hy + dx * Math.sin(t) + dy * Math.cos(t); }); return o; };
+  for (const f of [FRAMES[0], FRAMES[1]]) for (const quarter of [0, 90]) {
+    const seq = []; for (let i = 0; i < 10; i++) seq.push([3, 0]); for (let a = 3; a <= 66; a += 3) seq.push([a, 0]); for (let i = 0; i < 12; i++) seq.push([66, 0]); for (let a = 66; a >= 3; a -= 4) seq.push([a, 0]);
+    for (let i = 0; i < 6; i++) seq.push([3, 0]); for (let s = 0; s <= 80; s += 8) seq.push([3, s]); for (let i = 0; i < 10; i++) seq.push([3, 80]); // 일어나 앉음(다리는 바닥)
+    const frames = seq.map(([a, s], i) => ({ t: i * 33, lm: project(sitUp(supine({ side: 'L', raise: a, opp: a === 3 ? 3 : 0 }), s), { ...f, scale: f.scale * 0.8, quarter }) }));
+    const R = NGM.analyzeMotion('slr_l', frames, { aspect: f.W / f.H });
+    near(R.values.slrAngleL, 66, 0.01, `SLR q${quarter} ${f.W}x${f.H} — 일어나 앉은 80°가 섞이면 안 된다`);
+    assert.ok(R.upright >= 10, '일어나 앉은 프레임 수가 기록된다');
+    assert.equal(R.values.slrOpp, undefined, '반대 다리 들림으로도 오인하지 않는다');
+    // 실시간 대표 장면 선택용: 누운 방향에서 벗어난 프레임을 가려낼 수 있어야 한다
+    const tv = frames.map(x => NGM.trunkDir(x.lm, f.W / f.H)), bx = NGM.util.med(tv.map(v => v.x)), by = NGM.util.med(tv.map(v => v.y));
+    const dev = tv.map(v => NGM.geom.between(v.x, v.y, bx, by));
+    assert.ok(dev.slice(0, 50).every(d => d < 3) && dev[dev.length - 1] > 70, '몸통 방향 이탈각');
+  }
+});
+
+test('촬영 게이트 — 정지: 같은 속도면 프레임률이 달라도 같은 판정(예전: 초당 30장에서는 움직여도 통과)', () => {
+  const f = FRAMES[0], asp = f.W / f.H, sc = 4.6, stature = 170 * sc; // px
+  // speed: 초당 키의 몇 배로 옆으로 움직이는가. jitter: 인식 떨림(키 대비 표준편차)
+  const run = (fps, speed, jitter, secs) => { let seed = 7; const rnd = () => { seed = (seed * 1103515245 + 12345) % 2147483648; return seed / 2147483648 - 0.5; };
+    const n = Math.round(fps * (secs || 1)), hist = [], histT = [];
+    for (let i = 0; i < n; i++) { const t = i * 1000 / fps; const lm = project(toPlane(standing(), 'front'), { ...f, scale: sc, tx: speed * stature * t / 1000 - 20 })
+        .map(p => p ? { ...p, x: p.x + rnd() * 3.46 * (jitter || 0) * stature / f.W, y: p.y + rnd() * 3.46 * (jitter || 0) * stature / f.H } : p);
+      hist.push(lm); histT.push(t); }
+    const k = Math.max(0, n - 30); const g = NGM.gate({ lm: hist[n - 1], tid: 'ant', hist: hist.slice(k), histT: histT.slice(k), aspect: asp });
+    return (g.fails.find(x => x.code === 'still' || x.code === 'wait') || {}).code || 'ok'; };
+  for (const fps of [5, 8, 10, 15, 30, 60]) {
+    assert.equal(run(fps, 0, 0.001), 'ok', `가만히 서 있음(떨림 0.1%) ${fps}fps`);
+    assert.equal(run(fps, 0, 0.003), 'ok', `가만히 서 있음(떨림 0.3%) ${fps}fps`);
+    assert.equal(run(fps, 0.012, 0.001), 'ok', `자연스러운 흔들림 수준(초속 2cm) ${fps}fps`);
+    assert.equal(run(fps, 0.10, 0.001), 'still', `초속 17cm로 이동 중 ${fps}fps`);
+    assert.equal(run(fps, 0.06, 0.001), 'still', `초속 10cm로 이동 중 ${fps}fps`);
+  }
+  // 아직 프레임이 덜 쌓였으면 '움직임'이 아니라 '대기'
+  assert.equal(run(30, 0, 0.001, 0.1), 'wait'); assert.equal(run(10, 0, 0.001, 0.15), 'wait');
+  // 시각 정보 없이 호출하면(예전 방식) 최근 10장으로 판단
+  const lm = project(toPlane(standing(), 'front'), { ...f, scale: sc });
+  assert.equal(NGM.gate({ lm, tid: 'ant', hist: Array(4).fill(lm), aspect: asp }).fails.some(x => x.code === 'wait'), true);
+  assert.equal(NGM.gate({ lm, tid: 'ant', hist: Array(8).fill(lm), aspect: asp }).ok, true);
+});
+
+test('자세 풀기 감지: 제자리걸음·무릎 굽히기는 잡고, 서서 흔들리는 정도나 한 관절 오인식은 잡지 않는다', () => {
+  const f = FRAMES[0], asp = f.W / f.H, P = (J, extra) => project(toPlane(J, 'front'), { ...f, scale: 4.6, ...(extra || {}) });
+  const ref = P(standing()), G = NGM.GATE.resetShift;
+  near(NGM.poseShift(ref, ref, asp, 'ant'), 0, 1e-12);
+  assert.ok(NGM.poseShift(ref, P(pose.kneeUp(standing(), 'L', 30)), asp, 'ant') >= G, '한 발 들기(제자리걸음)');
+  assert.ok(NGM.poseShift(ref, P(pose.squat(standing(), { knee: 45 })), asp, 'ant') >= G, '무릎 굽혔다 펴기');
+  assert.ok(NGM.poseShift(project(toPlane(standing(), 'sideR'), { ...f, scale: 4.6 }), project(toPlane(pose.kneeUp(standing(), 'L', 20), 'sideR'), { ...f, scale: 4.6 }), asp, 'lat') >= G, '측면에서 한 발 들기');
+  assert.ok(NGM.poseShift(ref, P(standing(), { tx: 0.05 * 170 * 4.6 }), asp, 'ant') >= G, '옆으로 한 뼘(키의 5%) 이동');
+  assert.ok(NGM.poseShift(ref, P(standing(), { tx: 0.012 * 170 * 4.6 }), asp, 'ant') < G, '서서 흔들림(2cm)');
+  assert.ok(NGM.poseShift(ref, P(pose.shoulderTilt(standing(), 3)), asp, 'ant') < G, '어깨만 조금 움직임');
+  const glitch = ref.map((p, i) => i === 27 ? { ...p, x: p.x + 0.08 } : p);
+  assert.ok(NGM.poseShift(ref, glitch, asp, 'ant') < G, '한 관절만 튄 오인식');
+  // 크기와 무관(가까이 서도 멀리 서도 같은 값)
+  const a = NGM.poseShift(P(standing()), P(pose.kneeUp(standing(), 'L', 30)), asp, 'ant');
+  const b = NGM.poseShift(project(toPlane(standing(), 'front'), { ...f, scale: 3.6 }), project(toPlane(pose.kneeUp(standing(), 'L', 30), 'front'), { ...f, scale: 3.6 }), asp, 'ant');
+  near(a, b, 0.004);
+});
+
+test('다중 인식: 변형본 절반의 좌우 라벨이 뒤바뀌어도 중앙값이 무너지지 않는다', () => {
+  const f = FRAMES[0];
+  for (const [tid, view] of [['ant', 'front'], ['post', 'back']]) {
+    const truth = project(toPlane(pose.shoulderTilt(standing(), 2), view), f);
+    for (const nSwap of [1, 3, 4, 5, 8]) {
+      const sets = Array.from({ length: 8 }, (_, i) => { const s = truth.map(p => ({ ...p, x: p.x + (i - 3.5) * 1e-4 })); return i < nSwap ? NGM.swapLR(s) : s; });
+      const naive = NGM.medianPose(sets).lm, fixed = NGM.medianPose(NGM.alignSets(sets, tid)).lm;
+      const w = lm => Math.abs(lm[11].x - lm[12].x), w0 = w(truth);
+      near(w(fixed), w0, 2e-3, `${tid} ${nSwap}/8 뒤바뀜: 어깨 폭`);
+      const a = SM(fixed, f, tid, 0), b = SM(truth, f, tid, 0);
+      near(a.shoulderTilt, b.shoulderTilt, 0.05, `${tid} ${nSwap}/8 어깨 기울기`);
+      if (nSwap === 4) assert.ok(w(naive) < w0 * 0.2, '정렬하지 않으면 폭이 무너진다는 것을 이 테스트가 실제로 잡는지');
+    }
+  }
+});
+
+test('동작 분석: 누워 다리 올리기 — 어깨를 들거나 앉은 채로 시작해도 각도가 부풀지 않는다(누운 몸통 방향이 기준축)', () => {
+  const lift = (P, deg) => { const o = {}; for (const k in P) o[k] = { ...P[k] }; const hx = 80, hy = 12, t = -deg / D;
+    for (let i = 0; i <= 22; i++) { const p = o[i]; if (!p) continue; const dx = p.X - hx, dy = p.Y - hy; p.X = hx + dx * Math.cos(t) - dy * Math.sin(t); p.Y = hy + dx * Math.sin(t) + dy * Math.cos(t); } return o; };
+  for (const f of [FRAMES[0], FRAMES[1]]) for (const quarter of [0, 90]) {
+    const run = seq => NGM.analyzeMotion('slr_l', seq.map(([a, s], i) => ({ t: i * 33, lm: project(lift(supine({ side: 'L', raise: a }), s), { ...f, scale: f.scale * 0.8, quarter }) })), { aspect: f.W / f.H });
+    // 다리 58°, 정점에서 어깨를 12° 듦 → 예전에는 70°(정상)로 나왔다
+    const a = []; for (let i = 0; i < 12; i++) a.push([2, 0]); for (let x = 2; x <= 58; x += 4) a.push([x, 0]); for (let i = 0; i < 12; i++) a.push([58, 12]); for (let x = 58; x >= 2; x -= 4) a.push([x, 0]); for (let i = 0; i < 8; i++) a.push([2, 0]);
+    const A = run(a); near(A.values.slrAngleL, 58, 0.6, `어깨 12° 들기 q${quarter}`); assert.equal(A.metrics.find(m => m.key === 'slrAngleL').level, 'warn');
+    // 앉은 채(80°)로 녹화를 시작한 뒤 누워서 48°까지 올림 → 예전에는 83°(정상)
+    const b = []; for (let i = 0; i < 8; i++) b.push([2, 80]); for (let s = 80; s >= 0; s -= 10) b.push([2, s]); for (let i = 0; i < 10; i++) b.push([2, 0]); for (let x = 2; x <= 48; x += 3) b.push([x, 0]); for (let i = 0; i < 12; i++) b.push([48, 0]); for (let x = 48; x >= 2; x -= 3) b.push([x, 0]); for (let i = 0; i < 10; i++) b.push([2, 0]);
+    const B = run(b); near(B.values.slrAngleL, 48, 0.6, `앉은 채 시작 q${quarter}`); assert.equal(B.metrics.find(m => m.key === 'slrAngleL').level, 'bad');
+    // 실시간 정점 선택용 값도 같은 기준
+    const tv = a.map(([x, s]) => NGM.trunkDir(project(lift(supine({ side: 'L', raise: x }), s), { ...f, scale: f.scale * 0.8, quarter }), f.W / f.H));
+    const base = { x: NGM.util.med(tv.map(v => v.x)), y: NGM.util.med(tv.map(v => v.y)) };
+    near(NGM.slrRaise(project(lift(supine({ side: 'L', raise: 58 }), 12), { ...f, scale: f.scale * 0.8, quarter }), f.W / f.H, base), 58, 0.6);
+  }
+});
+
+test('동작 분석: 스쿼트 — 깊이가 크게 다른 반복도 반복으로 세고 가운데 값을 낸다', () => {
+  const f = FRAMES[0];
+  const run = depths => { const seq = []; for (let i = 0; i < 12; i++) seq.push(0);
+    for (const mx of depths) { for (let k = 0; k <= mx; k += 6) seq.push(k); for (let i = 0; i < 8; i++) seq.push(mx); for (let k = mx; k >= 0; k -= 6) seq.push(k); for (let i = 0; i < 5; i++) seq.push(0); }
+    return NGM.analyzeMotion('ohs_l', seq.map((k, i) => ({ t: i * 33, lm: project(toPlane(pose.armsOverhead(pose.squat(standing(), { knee: k, shin: k * 0.3, trunk: k * 0.33 }), 172), 'sideR'), f) })), { aspect: f.W / f.H }); };
+  for (const [depths, want] of [[[104, 104, 104], 104], [[100, 100, 112], 100], [[88, 92, 112], 92], [[70, 74, 112], 74], [[90, 94, 100], 94], [[112, 88, 92], 92]]) {
+    const R = run(depths); assert.equal(R.reps, 3, `${depths}: 반복 수 ${R.reps}`); near(R.values.squatDepth, want, 0.6, `${depths} → 가운데 값 ${want}`); }
+  assert.equal(run([70, 74, 112]).metrics.find(m => m.key === 'squatDepth').level, 'bad', '가장 깊은 한 번(112°)으로 "정상"이 나오면 안 된다');
+});
+
+test('촬영 게이트 — 가운데 안내는 화면에 보이는 방향(전면 카메라는 좌우 반전), 측면 검사는 머리도 멈춰 있어야', () => {
+  const f = FRAMES[0], asp = f.W / f.H;
+  const off = project(toPlane(standing(), 'front'), { ...f, scale: 4.6, tx: -190 }); // 원본 좌표에서 왼쪽으로 치우침
+  const msg = m => NGM.gate({ lm: off, tid: 'ant', hist: Array(8).fill(off), aspect: asp, mirrored: m }).fails.find(x => x.code === 'center').msg;
+  assert.match(msg(false), /화면 오른쪽/, '후면 카메라: 화면 왼쪽에 보이므로 오른쪽으로');
+  assert.match(msg(true), /화면 왼쪽/, '전면 카메라(반전 표시): 화면 오른쪽에 보이므로 왼쪽으로');
+  // 측면: 몸은 가만히, 고개만 앞뒤로 움직이는 중(귀 8cm 왕복)
+  const mk = cm => project(toPlane(pose.headForward(standing(), cm), 'sideR'), { ...f, scale: 4.6, vis: { 12: 0.3, 24: 0.3, 26: 0.3, 28: 0.3, 8: 0.3 } });
+  const y0 = mk(0)[27].y, fix = lm => { const dy = y0 - lm[27].y; const dx = mk(0)[27].x - lm[27].x; return lm.map(p => p ? { ...p, x: p.x + dx, y: p.y + dy } : p); };
+  const nod = [0, 2, 4, 6, 8, 8, 6, 4, 2, 0].map(c => fix(mk(c))), histT = nod.map((_, i) => i * 40);
+  const g = NGM.gate({ lm: nod[9], tid: 'lat', hist: nod, histT, aspect: asp });
+  assert.ok(g.fails.some(x => x.code === 'still'), '고개를 움직이는 중에는 통과하면 안 된다: ' + JSON.stringify(g.fails));
+  const calm = Array(10).fill(fix(mk(3)));
+  assert.equal(NGM.gate({ lm: calm[9], tid: 'lat', hist: calm, histT, aspect: asp }).ok, true);
+  // 정면 검사는 고개 움직임을 보지 않는다(재는 대상이 아니다)
+  const front = [0, 2, 4, 6, 8, 8, 6, 4, 2, 0].map(c => project(toPlane(pose.headForward(standing(), c), 'front'), { ...f, scale: 4.6 }));
+  assert.equal(NGM.gate({ lm: front[9], tid: 'ant', hist: front, histT, aspect: asp }).ok, true);
 });
